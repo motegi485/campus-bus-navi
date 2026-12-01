@@ -11,7 +11,7 @@
     "processed_at": "2026-09-25T09:25:38+09:00",
     "etag": "\"a2ed3-65ba846b8b64f\"",
     "last_modified": "Thu, 17 Sep 2026 06:55:59 GMT",
-    "checked_at": "2026-11-30"
+    "checked_at": "2026-12-01"
   },
   "vacations": {
     "summer": {
@@ -44,7 +44,7 @@
       "processed_at": "2026-11-29T11:56:25+09:00",
       "etag": "\"71884-6613c55fc6416\"",
       "last_modified": "Fri, 27 Nov 2026 06:40:28 GMT",
-      "checked_at": "2026-11-30"
+      "checked_at": "2026-12-01"
     }
   },
   "events": {
@@ -61,7 +61,7 @@
       "processed_at": "2026-11-29T11:56:25+09:00",
       "etag": "\"59307-6613c55be9f6c\"",
       "last_modified": "Fri, 27 Nov 2026 06:40:24 GMT",
-      "checked_at": "2026-11-30"
+      "checked_at": "2026-12-01"
     }
   },
   "managed_overrides": {
@@ -113,7 +113,7 @@
       "reason": "通常と違う乗り場・行先の注記が付いた便があるため取り込みません（適用日を特別ダイヤにします）。",
       "etag": "\"64e67-6613c557ee6c1\"",
       "last_modified": "Fri, 27 Nov 2026 06:40:20 GMT",
-      "checked_at": "2026-11-30"
+      "checked_at": "2026-12-01"
     }
   },
   "suppressed_overrides": {
@@ -229,7 +229,7 @@
       ],
       "etag": "\"1e2dc-64e4f74e64650\"",
       "last_modified": "Tue, 31 Mar 2026 10:30:30 GMT",
-      "checked_at": "2026-11-30"
+      "checked_at": "2026-12-01"
     }
   }
 }
