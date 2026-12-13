@@ -5,6 +5,13 @@ dist/
 *.local
 _codexReview/*
 
+# 秘密情報を置くファイル。bot/ と server/ の .gitignore にも同じ指定があるが、
+# リポジトリ直下に置いた場合も誤ってコミットしないよう、ここでも守る
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+
 # エージェント用のローカル設定（許可コマンドや作業パスが入る。端末ごとの設定で共有しない）。
 # ユーザーのグローバル ignore に頼らず、このリポジトリ単体で守る
 .claude/settings.local.json
