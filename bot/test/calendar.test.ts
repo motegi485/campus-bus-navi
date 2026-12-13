@@ -202,6 +202,20 @@ describe('テスト6: calendar（FR-9）', () => {
     const warning = result.warnings.find((w) => w.code === 'managed_override_deleted')!
     expect(warning.message).toContain('曜日の既定のダイヤになります')
     expect(warning.message).toContain('削除せずに値を書き換えてください')
+    expect(warning.message).not.toContain('特別ダイヤにしません')
+  })
+
+  it('(c2b2) 人が特別ダイヤの日を消したら、特別ダイヤだけを抑止し、ほかの段のダイヤを張る（警告でそう案内する）', () => {
+    // live には 2026-10-12 が無い（人が削除した）。10/12 は祝日なので祝日 baseline が張られる
+    const prevManaged = managed({ special: { '2026-10-12': 'timetable_special' } })
+    const result = run({ prevManaged })
+    expect(result.suppressed['2026-10-12']).toBe('timetable_special')
+    expect(result.nextOverrides['2026-10-12']).toBe('timetable_holiday')
+    const warning = result.warnings.find((w) => w.code === 'managed_override_deleted')!
+    expect(warning.message).toContain('特別ダイヤにしません')
+    expect(warning.message).toContain('ほかの段のダイヤは張ります')
+    expect(warning.message).not.toContain('曜日の既定のダイヤになります')
+    expect(warning.message).not.toContain('削除せずに値を書き換えてください')
   })
 
   it('(c2c) 今日以降の管理キーが計算から外れたときの理由は、原因を断定しない', () => {

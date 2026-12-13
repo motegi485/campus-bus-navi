@@ -377,7 +377,7 @@ export function extractLinks(
           ? `取得先が許可されていないため外した時刻表リンクが ${notAllowed} 件あります（allowedImageHostSuffixes と掲載ページのリンク先を確認してください）。`
           : '') +
         (missed > 0
-          ? `『${CONFIG.anchorKeyword}』を含まない画像リンクで、日付のある行が ${missed} 件あります（リンク文言の変更の可能性）。`
+          ? `『${CONFIG.anchorKeyword}』を含まない、日付のある行の画像リンクが ${missed} 件あります（リンク文言の変更の可能性）。`
           : '') +
         `ページ構造変更の可能性があります。セレクタ（${CONFIG.announceBoxSelector}）と抽出条件を確認してください。`,
     )

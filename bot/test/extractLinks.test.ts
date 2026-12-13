@@ -655,7 +655,7 @@ describe('テスト2: トリップワイヤー', () => {
   it('リンク文言が変わった疑いのある行しか無いときは、その件数を例外の文に入れる', () => {
     const html =
       '<html><body><div class="md-box"><p>2026年4月4日（土） <a href="https://www.fukuyama-u.ac.jp/a.jpg">ダイヤはこちら</a></p></div></body></html>'
-    expect(() => extractLinks(html)).toThrow(/を含まない画像リンクで、日付のある行が 1 件あります/)
+    expect(() => extractLinks(html)).toThrow(/を含まない、日付のある行の画像リンクが 1 件あります/)
   })
 
   it('md-box の外にしかリンクが無い場合も例外を投げる', () => {

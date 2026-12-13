@@ -157,6 +157,12 @@ describe('公開前監査: 衝突・期間保護・猶予日の検証', () => {
       expect(planned.validationFailures.length > 0).toBe(!accepted)
       expect(planned.nextState.events!['2026-08-23']!.sha256).toBe(accepted ? 'new-sha' : 'sha-event')
       if (!accepted) expect(planned.calendar.nextOverrides['2026-08-23']).toBe('timetable_special')
+      // 猶予の警告は、この画像の出力を採用した回だけ出す（検証に落ちた回は何も書かないので出さない）
+      if (accepted) {
+        expect(planned.warnings).toContainEqual(expect.objectContaining({ code: 'event_date_removed', url: EVENT_URL }))
+      } else {
+        expect(planned.warnings.map((w) => w.code)).not.toContain('event_date_removed')
+      }
     },
   )
 })
@@ -896,6 +902,51 @@ describe('取り込めなかった長期休暇の特別ダイヤ（v1.26）', ()
     expect(planned.calendar.nextOverrides['2026-08-22']).toBe('timetable_vacation_summer_holiday') // 土
     expect(planned.nextState.managed_overrides!.special).toEqual({})
     expect(codes(planned).filter((c) => c.startsWith('managed_override_') || c.startsWith('vacation_failed_'))).toEqual([])
+  })
+
+  // 【v1.29】期間が過ぎた同じ季節の掲示がページの上に残っていても、今の掲示が同じ key で取り込まれる
+  // （detectChanges の決定をそのまま渡し、過ぎた掲示の skip が今の掲示の成否を左右しないことを確かめる）
+  describe('期間が過ぎた同じ季節の掲示と並ぶとき', () => {
+    afterEach(() => vi.unstubAllGlobals())
+    const PAST_URL = 'https://www.fukuyama-u.ac.jp/wp-content/uploads/2025/07/0818.jpg'
+    const detectBoth = async () => {
+      // 今の掲示は新規 URL なので画像を取りに行く。実ネットワークへ出ないよう JPEG を返す
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]), {
+          status: 200,
+          headers: { 'content-type': 'image/jpeg' },
+        })),
+      )
+      const past = { ...link('2026-07-01', '2026-07-10'), url: PAST_URL, rawHref: PAST_URL }
+      const detected = await detectChanges([past, link('2026-08-17', '2026-08-23')], { version: 1 }, TODAY)
+      expect(detected.decisions.map((d) => [d.key, d.link.url, d.action])).toEqual([
+        [KEY, PAST_URL, 'skip'],
+        [KEY, URL, 'ocr'],
+      ])
+      return detected.decisions
+    }
+
+    it('今の掲示を取り込めたら長期休暇ダイヤにし、取り込みの失敗とは数えない', async () => {
+      const planned = run({ decisions: await detectBoth(), intermediates: new Map([[KEY, intermediate]]) })
+      expect(planned.calendar.nextOverrides['2026-08-17']).toBe('timetable_vacation_summer_weekday') // 月
+      expect(planned.calendar.nextOverrides['2026-08-22']).toBe('timetable_vacation_summer_holiday') // 土
+      expect(planned.failedVacations).toEqual([])
+      expect(codes(planned).filter((c) => c.startsWith('vacation_failed_'))).toEqual([])
+      expect(planned.nextState.vacations!.summer!.url).toBe(URL)
+    })
+
+    it('今の掲示を取り込めなかったら、今の掲示の期間だけを特別ダイヤにする', async () => {
+      const planned = run({ decisions: await detectBoth(), ocrFailures: new Map([[KEY, 'OCR に失敗しました']]) })
+      for (const date of eachDate('2026-08-17', '2026-08-23')) {
+        expect(planned.calendar.nextOverrides[date], date).toBe('timetable_special')
+      }
+      expect(planned.failedVacations).toHaveLength(1)
+      expect(planned.failedVacations[0]).toMatchObject({ url: URL, period: { start: '2026-08-17', end: '2026-08-23' } })
+      for (const date of eachDate('2026-07-01', '2026-07-10')) {
+        expect(planned.calendar.nextOverrides[date], date).toBeUndefined()
+      }
+    })
   })
 })
 

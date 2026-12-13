@@ -310,6 +310,11 @@ describe('state への反映（nextAcademicCalendars）', () => {
     expect(out.calendars['2026']!.days).toHaveLength(11)
     expect(out.updates).toMatchObject([{ fiscalYear: '2026', first: true }])
     expect(out.warnings.map((w) => [w.level, w.code])).toEqual([['warn', 'academic_calendar_updated']])
+    // 直し方は値の書き換えを基本にする。削除すると祝日でも曜日の既定になる（どの段も張らない）
+    const message = out.warnings[0]!.message
+    expect(message).toContain('祝日なら timetable_holiday')
+    expect(message).toContain('削除した日は、祝日でも曜日の既定のダイヤになります')
+    expect(message).not.toContain('削除または変更すれば')
   })
 
   it('読み直した年度は追加・削除された日をレポートに渡す', () => {
