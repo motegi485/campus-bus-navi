@@ -106,6 +106,8 @@ function nearestBlock($: cheerio.CheerioAPI, el: Element): Element {
 /**
  * 同一ブロック内に対象アンカーが複数ある場合、<br> でテキストを分割し
  * 当該アンカーを含むセグメントを lineText とする（将来のマークアップ変化への防御）。
+ * <br> が無く分けられないときはブロック全体を使う。どのリンクも同じ日付を持つことになるので、
+ * イベントどうしなら detectChanges の event_conflict で保留される（安全側）。
  */
 function lineTextForAnchor($: cheerio.CheerioAPI, block: Element, rawHref: string, matchesInBlock: number): string {
   const fullText = $(block).text()
@@ -188,6 +190,18 @@ function groupWithPrecedingLines(
 }
 
 /**
+ * 行に書かれた今日以降の実在日（possible_missed_dates の判定に使う）。
+ * 補足行（→・※）と空行は注記なので対象にしない（空配列）。
+ */
+function futureDatesInLine(normalized: string, today: string): string[] {
+  if (normalized === '' || NOTE_LINE_RE.test(normalized)) return []
+  const raws = findRawDates(normalized)
+  if (raws.length === 0) return []
+  const { dates } = resolveDates(raws, today)
+  return dates.filter((d) => isRealDate(d) && !isBefore(d, today))
+}
+
+/**
  * md-box 内で日付を含むのに、どのリンクにも使われなかった行を探す（FR-2 の 6(c)【v1.16】）。
  *
  * 2026-10-03 の不具合は「掲載に日付は書いてあるのに Bot が読んでいない」状態で、警告が何も
@@ -209,11 +223,7 @@ function findUnusedDateLines(
   const unused: string[] = []
   const check = (text: string): void => {
     const normalized = normalizeLineText(text)
-    if (normalized === '' || NOTE_LINE_RE.test(normalized)) return
-    const raws = findRawDates(normalized)
-    if (raws.length === 0) return
-    const { dates } = resolveDates(raws, today)
-    if (dates.some((d) => isRealDate(d) && !isBefore(d, today))) unused.push(normalized)
+    if (futureDatesInLine(normalized, today).length > 0) unused.push(normalized)
   }
 
   for (const box of $(CONFIG.announceBoxSelector).toArray() as Element[]) {
@@ -249,7 +259,10 @@ export function extractLinks(
   const $ = cheerio.load(html)
   const warnings: Warning[] = []
   const links: LinkInfo[] = []
-  const seen = new Set<string>()
+  /** 正規化 URL → 最初のリンクの lineText（同じ画像への 2 件目以降の重複排除と、その行の日付の確認に使う） */
+  const seen = new Map<string, string>()
+  /** 同じ画像への 2 件目以降のリンクの行で、最初の行に無い今日以降の日付を持つもの（possible_missed_dates） */
+  const duplicateLinkLines: string[] = []
   /** リンクの lineText に使った行（possible_missed_dates の判定用） */
   const usedNodes = new Set<AnyNode>()
   /** 対象アンカーが複数あり、<br> 区間ごとに lineText を取ったブロック */
@@ -293,8 +306,17 @@ export function extractLinks(
       // 実際のフェッチは % エンコードのままの rawHref を使う（全角空白を含むファイル名があるため）。
       const absolute = absolutize(rawHref, baseUrl)
       const url = decodeHref(absolute)
-      if (seen.has(url)) continue
-      seen.add(url)
+      const firstLineText = seen.get(url)
+      if (firstLineText !== undefined) {
+        // 同じ画像への 2 件目以降は取り込まない（重複排除）。ただし、その行にだけ書かれた今日以降の日付は
+        // どのリンクの適用日にもならないので、取りこぼしとして知らせる（FR-2 の 6(c)。2026-12-13 の監査の F068）。
+        // 同じブロックの同じリンク（サムネイルと文字リンク）や同じ日付の再掲は、日付が同じなので知らせない
+        const firstDates = futureDatesInLine(normalizeLineText(firstLineText), today)
+        const line = normalizeLineText(lineText)
+        if (futureDatesInLine(line, today).some((d) => !firstDates.includes(d))) duplicateLinkLines.push(line)
+        continue
+      }
+      seen.set(url, lineText)
       // 掲載ページの改ざん・誤リンクで許可外のホストへ取得に行かないよう、候補の時点で弾く
       const allowed = checkUrl(absolute, CONFIG.allowedImageHostSuffixes)
       if (!allowed.ok) {
@@ -332,7 +354,7 @@ export function extractLinks(
   }
 
   // FR-2 の 6(c): 日付が書いてあるのに、どのリンクにも使われなかった行
-  for (const line of findUnusedDateLines($, usedNodes, multiAnchorBlocks, today)) {
+  for (const line of [...duplicateLinkLines, ...findUnusedDateLines($, usedNodes, multiAnchorBlocks, today)]) {
     warnings.push({
       level: 'warn',
       code: 'possible_missed_dates',

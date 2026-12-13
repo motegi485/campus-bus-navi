@@ -586,6 +586,43 @@ describe('追加: 修正 1(d) — <br> 区切りで対象アンカーが複数�
   })
 })
 
+// 2026-12-13 の監査の F068: 同じ画像 URL の 2 件目のリンクは重複として捨てるが、
+// その行にだけ書かれた今日以降の日付まで黙って落とさない（FR-2 の 6(c)）
+describe('追加: 同じ画像 URL への 2 件目のリンクの行', () => {
+  it('別の行に同じ画像へのリンクがあり、最初の行に無い今日以降の日付があれば possible_missed_dates', () => {
+    const html = box(
+      `<p>● 2026年10月10日（土） 公開講座 ${anchor('a')}</p><p>&nbsp;</p><p>● 2026年10月17日（土） 公開講座 ${anchor('a')}</p>`,
+    )
+    const { links, warnings } = extractLinks(html, undefined, TODAY_OCT)
+    expect(links).toHaveLength(1)
+    expect(normalizeLineText(links[0]!.lineText)).toContain('10月10日')
+    expect(warnings.map((w) => w.code)).toEqual(['possible_missed_dates'])
+    expect(warnings[0]!.level).toBe('warn')
+    expect(warnings[0]!.message).toContain('「● 2026年10月17日（土） 公開講座 時刻表はコチラ」')
+  })
+
+  it('同じ行（同じブロック）に同じ画像へのリンクが 2 つあっても警告しない', () => {
+    const html = box(`<p>● 2026年10月10日（土） 公開講座 ${anchor('a')} ${anchor('a', '時刻表はこちら（拡大）')}</p>`)
+    const { links, warnings } = extractLinks(html, undefined, TODAY_OCT)
+    expect(links).toHaveLength(1)
+    expect(warnings).toEqual([])
+  })
+
+  it('別の行でも、日付が最初の行と同じ（文面だけ違う再掲）なら警告しない', () => {
+    const html = box(
+      `<p>● 2026年10月10日（土） 公開講座 ${anchor('a')}</p><p>&nbsp;</p><p>● 10月10日（土）の時刻表（再掲） ${anchor('a')}</p>`,
+    )
+    expect(extractLinks(html, undefined, TODAY_OCT).warnings).toEqual([])
+  })
+
+  it('2 件目の行の日付が過去だけなら警告しない', () => {
+    const html = box(
+      `<p>● 2026年10月10日（土） 公開講座 ${anchor('a')}</p><p>&nbsp;</p><p>● 2026年9月26日（土） 公開講座 ${anchor('a')}</p>`,
+    )
+    expect(extractLinks(html, undefined, TODAY_OCT).warnings).toEqual([])
+  })
+})
+
 // ---------------------------------------------------------------------------
 // テスト2: トリップワイヤー
 // ---------------------------------------------------------------------------
