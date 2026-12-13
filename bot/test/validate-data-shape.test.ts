@@ -96,6 +96,22 @@ describe('validate-data.mjs: 形の壊れた JSON', () => {
   })
 })
 
+describe('validate-data.mjs: 必須の待機ファイル', () => {
+  it.each(['timetable_special', 'timetable_closed'])(
+    'どこからも参照されていなくても %s.json が無ければ失敗する',
+    (id) => {
+      // 参照があると「参照先が無い」の検査で落ちるので、overrides を空にしてから消す
+      const rules = readData<CalendarRules>('calendar_rules.json')
+      rules.overrides = {}
+      writeData('calendar_rules.json', rules)
+      rmSync(path.join(dataDir, 'timetables', `${id}.json`))
+      const r = run()
+      expectReported(r, `timetables/${id}.json: 必須の待機ファイルが存在しません`)
+      expect(r.output).not.toContain('参照されている時刻表 ID')
+    },
+  )
+})
+
 describe('validate-data.mjs: 時刻表 ID の形', () => {
   it.each([
     ['親ディレクトリへの参照', '../news'],

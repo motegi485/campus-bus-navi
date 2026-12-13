@@ -27,6 +27,10 @@ const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
 // （ここを通った ID が、そちらで拒否されないようにするため。片方を変えるときは両方を変える）
 const TIMETABLE_ID_RE = /^timetable_[a-z0-9_]{1,64}$/
 const TIMETABLE_ID_RULE = '「timetable_」で始まり、続きは英小文字・数字・_ だけで 64 文字まで'
+// どこからも参照されていない日でも置いておく待機ファイル。
+// Bot は読めない掲示の日を timetable_special で保護し、人は運休の日に timetable_closed を指定する。
+// どちらも「ファイルが在る」ことを前提にした手順なので、参照の有無にかかわらず存在を必須にする
+const REQUIRED_TIMETABLE_IDS = ['timetable_special', 'timetable_closed']
 const ROUTE_KEYS = ['station_to_campus', 'campus_to_station']
 const VALID_TAGS = ['important', 'info', 'change', 'event']
 
@@ -157,6 +161,12 @@ function validateTimetables() {
   if (!existsSync(TIMETABLES_DIR)) {
     errors.push('timetables/: ディレクトリが存在しません')
     return
+  }
+
+  for (const id of REQUIRED_TIMETABLE_IDS) {
+    if (!existsSync(path.join(TIMETABLES_DIR, `${id}.json`))) {
+      errors.push(`timetables/${id}.json: 必須の待機ファイルが存在しません（参照の有無にかかわらず必要です）`)
+    }
   }
 
   const files = readdirSync(TIMETABLES_DIR).filter(f => f.endsWith('.json'))
