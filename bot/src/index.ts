@@ -102,7 +102,7 @@ async function main(): Promise<void> {
   // ---- 1. ページ取得 ---------------------------------------------------
   const state: State = readState()
   const html = await fetchPage()
-  log('fetchPage', `ページを取得しました（${html.length} bytes）`)
+  log('fetchPage', `ページを取得しました（${html.length} 文字）`)
 
   // ---- 2〜3. 抽出と分類 ------------------------------------------------
   const extracted = extractLinks(html, CONFIG.pageUrl, today)
@@ -211,7 +211,9 @@ async function main(): Promise<void> {
       }
     } else {
       // 締切はプロセス開始基準。ジョブが強制終了される前に needs_review へ収束させる。
-      // 同じ日に既に使った回数を渡し、手動の再実行が無料枠の RPD を超えないようにする
+      // 同じ日に既に使った回数を渡し、本番の再実行が無料枠の RPD を超えないようにする。
+      // 持ち越せるのは main に入った state.json の分だけ（ドライラン・開発ツール・state が main に
+      // 入らなかった実行の分は数えない。最後の歯止めは Gemini 側の RPD の 429。ocr.ts の dailyQuotaHit）
       const usedToday = state.ocr_usage?.date === today ? state.ocr_usage.calls : 0
       if (usedToday > 0) log('ocr', `本日は既に ${usedToday} 回呼び出しています（日次上限 ${CONFIG.geminiMaxCallsPerDay}）`)
       ocrClient = new OcrClient(apiKey, undefined, startedAt + CONFIG.runDeadlineMs, usedToday)
@@ -233,9 +235,9 @@ async function main(): Promise<void> {
         // 無料枠を使い切った残りは「読めなかった」として顕在化させる（古いデータは触らない）
         ocrFailures.set(
           decision.key,
-          `Gemini の呼び出し上限（${CONFIG.geminiMaxCallsPerRun}回/実行・${CONFIG.geminiMaxCallsPerDay}回/日）に達したため読み取りをスキップしました。翌日の実行で再試行されます（元画像: ${decision.imageUrl}）`,
+          `${ocrClient.budgetReason}読み取りをスキップしました。翌日の実行で再試行されます（元画像: ${decision.imageUrl}）`,
         )
-        log('ocr', `${decision.key}: 呼び出し上限に達したためスキップします`)
+        log('ocr', `${decision.key}: ${ocrClient.budgetReason}スキップします`)
         continue
       }
       ocrStats.total += 1
@@ -293,7 +295,7 @@ async function main(): Promise<void> {
       continue
     }
     if (ocrClient.budgetExhausted) {
-      fail(`Gemini の呼び出し上限（${CONFIG.geminiMaxCallsPerRun}回/実行・${CONFIG.geminiMaxCallsPerDay}回/日）に達したため読み取りをスキップしました`)
+      fail(`${ocrClient.budgetReason}読み取りをスキップしました`)
       continue
     }
     log('academicCalendar', `${decision.fiscalYear}年度: ${decision.link.url} を読み取ります（${decision.reason}）`)

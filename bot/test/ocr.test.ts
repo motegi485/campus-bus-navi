@@ -72,6 +72,34 @@ describe('2回読み照合の正規化と irregular_notes（FR-6 v1.16）', () =
     expect(normalized.day_types.map((d) => d.label)).toEqual(['休業日', '授業日'].sort((x, y) => x.localeCompare(y)))
   })
 
+  // 2026-12-13 の監査の F065: 組み立ては HH:mm に展開するので、空の行の有無と同じ時の行の分かれ方は
+  // 出力に影響しない。比べに含めると、出力が同じ 2 回の読みが不一致になり、3 回目の読み・取り込み失敗が増える
+  describe('空の行と、同じ時の行の分かれ方は照合で区別しない（F065）', () => {
+    const same = (a: Intermediate, b: Intermediate) =>
+      JSON.stringify(normalizeIntermediate(a)) === JSON.stringify(normalizeIntermediate(b))
+    const read = (matsunaga: IntermediateDayType['matsunaga']): Intermediate => ({
+      day_types: [{ label: '授業日', matsunaga, university: [{ hour: 9, minutes: [10] }] }],
+    })
+
+    it('片方だけが分の空の行を持つ読みは一致する', () => {
+      expect(same(read([{ hour: 8, minutes: [0] }, { hour: 9, minutes: [] }]), read([{ hour: 8, minutes: [0] }]))).toBe(true)
+    })
+
+    it('同じ時が 2 行に分かれた読みと 1 行の読みは一致する（分は昇順・重複なしにまとめる）', () => {
+      const split = read([{ hour: 8, minutes: [30, 0] }, { hour: 8, minutes: [45, 0] }])
+      const single = read([{ hour: 8, minutes: [0, 30, 45] }])
+      expect(same(split, single)).toBe(true)
+      expect(normalizeIntermediate(split).day_types[0]!.matsunaga).toEqual([{ hour: 8, minutes: [0, 30, 45] }])
+    })
+
+    it('時刻が 1 つでも違えば今までどおり不一致（照合は緩めない）', () => {
+      expect(same(read([{ hour: 8, minutes: [0, 30] }]), read([{ hour: 8, minutes: [0, 31] }]))).toBe(false)
+      expect(same(read([{ hour: 8, minutes: [0] }]), read([{ hour: 8, minutes: [0] }, { hour: 9, minutes: [0] }]))).toBe(false)
+      // 同じ分でも時が違えば別の時刻
+      expect(same(read([{ hour: 8, minutes: [0] }]), read([{ hour: 9, minutes: [0] }]))).toBe(false)
+    })
+  })
+
   it('withIrregularNotes: どれか 1 回でも true と読んだら、採用した結果の全種別を true にする', () => {
     const chosen = normalizeIntermediate({ day_types: [dayType('授業日', 0), dayType('休業日', 30)] })
     const reads: Intermediate[] = [

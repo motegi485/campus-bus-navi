@@ -324,4 +324,84 @@ describe('OCR モデル（既定構成: フォールバックなし）', () => {
     expect(outcome.modelUsed).toBe(PRIMARY)
     expect(calledModels()).toEqual([PRIMARY])
   })
+
+  // 2026-12-13 の監査の F066: 待っても当日は回復しないので、残りの画像・学年暦は呼ばない
+  it('RPD 枯渇を受けたら budgetExhausted になり、次の read は Gemini を呼ばずに失敗する', async () => {
+    mocks.generateContent.mockRejectedValueOnce(new Error('429 RESOURCE_EXHAUSTED RequestsPerDayPerProject'))
+    mocks.generateContent.mockResolvedValue(RESPONSE)
+
+    const client = new OcrClient('test-key')
+    expect(client.budgetExhausted).toBe(false)
+    const first = await client.read(Buffer.from([0xff, 0xd8, 0xff]), 'image/jpeg')
+    expect(first.ok).toBe(false)
+    expect(client.budgetExhausted).toBe(true)
+    expect(client.budgetReason).toBe('Gemini の無料枠（1 日分）を使い切ったため')
+
+    const second = await client.read(Buffer.from([0xff, 0xd8, 0xff]), 'image/jpeg')
+    expect(second.ok).toBe(false)
+    expect(second.reason).toContain('無料枠（1 日分）を使い切りました')
+    expect(mocks.generateContent).toHaveBeenCalledTimes(1)
+    // ocr_usage に書くのは実際の回数（上限の値で埋めない）
+    expect(client.calls).toBe(1)
+    expect(client.callsToday).toBe(1)
+  })
+
+  it('RPM の 429（PerDay を含まない）は従来どおりバックオフして再試行し、上限に達した扱いにしない', async () => {
+    const mutable = CONFIG as unknown as { geminiBackoffMs: readonly number[] }
+    const originalBackoff = CONFIG.geminiBackoffMs
+    mutable.geminiBackoffMs = [0, 0, 0]
+    try {
+      mocks.generateContent.mockRejectedValueOnce(new Error('429 RESOURCE_EXHAUSTED'))
+      mocks.generateContent.mockResolvedValue(RESPONSE)
+
+      const client = new OcrClient('test-key')
+      const outcome = await client.read(Buffer.from([0xff, 0xd8, 0xff]), 'image/jpeg')
+
+      expect(outcome.ok).toBe(true)
+      expect(mocks.generateContent).toHaveBeenCalledTimes(3)
+      expect(client.budgetExhausted).toBe(false)
+      expect(client.budgetReason).toContain('呼び出し上限')
+    } finally {
+      mutable.geminiBackoffMs = originalBackoff
+    }
+  })
+
+  it('呼び出し回数の上限に達したときの理由は従来の文言', () => {
+    const client = new OcrClient('test-key', undefined, undefined, CONFIG.geminiMaxCallsPerDay)
+    expect(client.budgetExhausted).toBe(true)
+    expect(client.budgetReason).toBe(
+      `Gemini の呼び出し上限（${CONFIG.geminiMaxCallsPerRun}回/実行・${CONFIG.geminiMaxCallsPerDay}回/日）に達したため`,
+    )
+  })
+})
+
+describe('RPD 枯渇の扱い（modelFallback を設定した構成）', () => {
+  beforeEach(() => {
+    setUpFastConfig()
+    mutableConfig.modelFallback = TEST_FALLBACK
+  })
+
+  afterEach(restoreConfig)
+
+  it('primary の RPD 枯渇でもフォールバックで読めれば、上限に達した扱いにしない', async () => {
+    mocks.generateContent.mockRejectedValueOnce(new Error('429 RESOURCE_EXHAUSTED RequestsPerDayPerProject'))
+    mocks.generateContent.mockResolvedValue(RESPONSE)
+
+    const client = new OcrClient('test-key')
+    const outcome = await client.read(Buffer.from([0xff, 0xd8, 0xff]), 'image/jpeg')
+
+    expect(outcome.ok).toBe(true)
+    expect(client.budgetExhausted).toBe(false)
+  })
+
+  it('切り替え先も RPD 枯渇なら、上限に達した扱いにする', async () => {
+    mocks.generateContent.mockRejectedValue(new Error('429 RESOURCE_EXHAUSTED RequestsPerDayPerProject'))
+
+    const client = new OcrClient('test-key')
+    const outcome = await client.read(Buffer.from([0xff, 0xd8, 0xff]), 'image/jpeg')
+
+    expect(outcome.ok).toBe(false)
+    expect(calledModels()).toEqual([PRIMARY, TEST_FALLBACK])
+    expect(client.budgetExhausted).toBe(true)
+  })
 })

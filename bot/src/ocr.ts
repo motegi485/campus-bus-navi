@@ -156,9 +156,24 @@ export function parseIntermediate(text: string): Intermediate {
 // 正規化と比較（§8.5.4）
 // ---------------------------------------------------------------------------
 
+/**
+ * 行を「時ごとに 1 行・分は昇順で重複なし・分が空の時は無し」の形に揃える。
+ *
+ * 組み立て（assemble.ts の toSchedule）は全行を HH:mm に展開して集合にするので、空の行の有無と、
+ * 同じ時が何行に分かれているかは、最終の時刻表に影響しない。これを比べに含めると、出力が同じになる
+ * 2 回の読みが不一致になり、3 回目の読み（Gemini の呼び出し）や取り込みの失敗が増える（2026-12-13 の監査の F065）。
+ * 展開後の時刻の集合が 1 つでも違えば、今までどおり不一致になる（照合は緩めない）。
+ */
 function normalizeRows(rows: IntermediateRow[]): IntermediateRow[] {
-  return [...rows]
-    .map((r) => ({ hour: r.hour, minutes: [...new Set(r.minutes)].sort((a, b) => a - b) }))
+  const byHour = new Map<number, Set<number>>()
+  for (const r of rows) {
+    const minutes = byHour.get(r.hour) ?? new Set<number>()
+    for (const m of r.minutes) minutes.add(m)
+    byHour.set(r.hour, minutes)
+  }
+  return [...byHour]
+    .filter(([, minutes]) => minutes.size > 0)
+    .map(([hour, minutes]) => ({ hour, minutes: [...minutes].sort((a, b) => a - b) }))
     .sort((a, b) => a.hour - b.hour)
 }
 
@@ -257,8 +272,8 @@ function isTransient(e: unknown): boolean {
 
 /** 無料枠 RPD を使い切った（呼び出し上限に達した）ことを示す */
 export class CallBudgetExhaustedError extends Error {
-  constructor(limit: number, scope: '1実行あたり' | '1日あたり' = '1実行あたり') {
-    super(`${scope}の Gemini 呼び出し上限（${limit}回）に達しました。`)
+  constructor(message: string) {
+    super(message)
     this.name = 'CallBudgetExhaustedError'
   }
 }
@@ -288,12 +303,19 @@ export class OcrClient {
   private deadlineHit = false
   /** この実行より前に、同じ日のうちに使った回数（state.ocr_usage 由来） */
   private priorCalls: number
+  /**
+   * 無料枠の 1 日分（RPD）を使い切った 429 を、フォールバックでも避けられずに受けたか。
+   * 待っても当日は回復しないので、立ったら残りの画像・学年暦は呼ばない（2026-12-13 の監査の F066）
+   */
+  private dailyQuotaHit = false
 
   /**
    * modelOverride は検証用（tools/ocr-check.ts の OCR_MODEL）。本番は CONFIG の既定を使う。
    * deadlineAt は実行全体の締切（epoch ミリ秒）。既定は生成時から CONFIG.runDeadlineMs。
-   * priorCalls は同じ日に既に使った回数。手動実行を繰り返して無料枠の RPD を
-   * 超えないよう、1 実行の上限とは別に日次の上限も守るために受け取る。
+   * priorCalls は同じ日に既に使った回数（index.ts が main の state.ocr_usage から渡す）。
+   * 本番の実行を同じ日に繰り返しても、1 実行の上限とは別に日次の上限を守るために受け取る。
+   * 数えられるのは state.json が main に入った実行の分だけで、ドライラン・開発ツール・
+   * state が main に入らなかった実行の分は持ち越されない（最後の歯止めは Gemini 側の RPD の 429）。
    */
   constructor(apiKey: string, modelOverride?: string, deadlineAt?: number, priorCalls = 0) {
     this.ai = new GoogleGenAI({ apiKey })
@@ -336,9 +358,18 @@ export class OcrClient {
     return this.callCount
   }
 
-  /** 1 実行の上限と 1 日の上限のどちらかに達したか */
+  /** 1 実行の上限・1 日の上限のどちらかに達したか、無料枠の 1 日分（RPD）を使い切ったか */
   get budgetExhausted(): boolean {
-    return this.calls >= CONFIG.geminiMaxCallsPerRun || this.callCount >= CONFIG.geminiMaxCallsPerDay
+    return (
+      this.calls >= CONFIG.geminiMaxCallsPerRun || this.callCount >= CONFIG.geminiMaxCallsPerDay || this.dailyQuotaHit
+    )
+  }
+
+  /** budgetExhausted のときに、読み取りを見送る理由（「〜ため」で終わる。index.ts のスキップの文言に使う） */
+  get budgetReason(): string {
+    return this.dailyQuotaHit
+      ? 'Gemini の無料枠（1 日分）を使い切ったため'
+      : `Gemini の呼び出し上限（${CONFIG.geminiMaxCallsPerRun}回/実行・${CONFIG.geminiMaxCallsPerDay}回/日）に達したため`
   }
 
   /** 無料枠 RPM 対策: 呼び出し間隔の下限を守る */
@@ -350,10 +381,13 @@ export class OcrClient {
 
   private async callOnce<T>(buffer: Buffer, spec: ReadSpec<T>, model: string): Promise<T> {
     if (this.calls >= CONFIG.geminiMaxCallsPerRun) {
-      throw new CallBudgetExhaustedError(CONFIG.geminiMaxCallsPerRun, '1実行あたり')
+      throw new CallBudgetExhaustedError(`1実行あたりの Gemini 呼び出し上限（${CONFIG.geminiMaxCallsPerRun}回）に達しました。`)
     }
     if (this.callCount >= CONFIG.geminiMaxCallsPerDay) {
-      throw new CallBudgetExhaustedError(CONFIG.geminiMaxCallsPerDay, '1日あたり')
+      throw new CallBudgetExhaustedError(`1日あたりの Gemini 呼び出し上限（${CONFIG.geminiMaxCallsPerDay}回）に達しました。`)
+    }
+    if (this.dailyQuotaHit) {
+      throw new CallBudgetExhaustedError('Gemini の無料枠（1 日分）を使い切りました。')
     }
     // 呼び出し間隔（throttle）と1リクエストの下限時間ぶんも残っていなければ始めない
     if (this.remainingMs <= CONFIG.geminiMinIntervalMs) {
@@ -475,6 +509,8 @@ export class OcrClient {
           continue
         }
 
+        // 当日分を使い切り、切り替え先も無い（または切り替え先も使い切った）。この実行の残りは呼ばない
+        if (dailyExhausted) this.dailyQuotaHit = true
         throw e
       }
     }
