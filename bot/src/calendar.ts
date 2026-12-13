@@ -185,9 +185,13 @@ export function calculateOverrides(input: CalendarInput): CalendarResult {
       warnings.push({
         level: 'warn',
         code: 'managed_override_deleted',
+        // 特別ダイヤを消した日だけは、抑止するのが特別ダイヤだけなので（下の put）、文を分ける
         message:
-          `管理していた override ${key} が calendar_rules.json から削除されていました。Bot は今後この日付の override を再生成しません。` +
-          'この日付は、祝日や長期休暇の日でも曜日の既定のダイヤになります。別のダイヤにする場合は、削除せずに値を書き換えてください。',
+          `管理していた override ${key} が calendar_rules.json から削除されていました。` +
+          (value === CONFIG.specialTimetableId
+            ? 'Bot は今後この日付を特別ダイヤにしません（ほかの段のダイヤは張ります）。'
+            : 'Bot は今後この日付の override を再生成しません。' +
+              'この日付は、祝日や長期休暇の日でも曜日の既定のダイヤになります。別のダイヤにする場合は、削除せずに値を書き換えてください。'),
       })
       continue
     }
