@@ -366,6 +366,81 @@ describe('OCR モデル（既定構成: フォールバックなし）', () => {
     }
   })
 
+  // Date だけを偽装し、setTimeout は実時間のまま。バックオフを待てば 30 秒かかり、このテストの 2 秒の上限で落ちる
+  it('RPM の 429 で、締切までの残りがバックオフより短ければ、待たずに締切到達として失敗する', async () => {
+    // 前提: 最初のバックオフが、締切までの残り（20 秒）より長い
+    expect(CONFIG.geminiBackoffMs[0]).toBeGreaterThan(20_000)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const base = Date.UTC(2026, 9, 3, 0, 0, 0)
+      vi.setSystemTime(base)
+      mocks.generateContent.mockRejectedValueOnce(new Error('429 RESOURCE_EXHAUSTED'))
+      mocks.generateContent.mockResolvedValue(RESPONSE)
+
+      const client = new OcrClient('test-key', undefined, base + 20_000)
+      const outcome = await client.read(Buffer.from([0xff, 0xd8, 0xff]), 'image/jpeg')
+
+      expect(outcome.ok).toBe(false)
+      expect(outcome.reason).toMatch(/実行時間の上限/)
+      expect(client.deadlineExceeded).toBe(true)
+      expect(mocks.generateContent).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  }, 2_000)
+
+  it('呼び出しの間隔（geminiMinIntervalMs）を空けてから次を呼ぶ', async () => {
+    vi.useFakeTimers()
+    try {
+      mutableConfig.geminiMinIntervalMs = 13_000
+      mocks.generateContent.mockResolvedValue(RESPONSE)
+
+      const client = new OcrClient('test-key')
+      const outcome = client.read(Buffer.from([0xff, 0xd8, 0xff]), 'image/jpeg')
+
+      await vi.advanceTimersByTimeAsync(12_999)
+      expect(mocks.generateContent).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(mocks.generateContent).toHaveBeenCalledTimes(2)
+      expect((await outcome).ok).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('1 実行の上限に達したら、それ以上 Gemini を呼ばずに失敗する', async () => {
+    const mutable = CONFIG as unknown as { geminiMaxCallsPerRun: number }
+    const original = CONFIG.geminiMaxCallsPerRun
+    mutable.geminiMaxCallsPerRun = 1
+    try {
+      mocks.generateContent.mockResolvedValue(RESPONSE)
+
+      const client = new OcrClient('test-key')
+      const outcome = await client.read(Buffer.from([0xff, 0xd8, 0xff]), 'image/jpeg')
+
+      // 2 回読みの 2 回目で止まる
+      expect(outcome.ok).toBe(false)
+      expect(outcome.reason).toContain('1実行あたりの Gemini 呼び出し上限（1回）に達しました')
+      expect(mocks.generateContent).toHaveBeenCalledTimes(1)
+      expect(client.calls).toBe(1)
+      expect(client.budgetExhausted).toBe(true)
+    } finally {
+      mutable.geminiMaxCallsPerRun = original
+    }
+  })
+
+  it('応答にテキストが無ければ、再試行せずに形の崩れた応答として失敗する', async () => {
+    mutableConfig.geminiMaxRetriesTransient = 3
+    mocks.generateContent.mockResolvedValue({ text: '' })
+
+    const client = new OcrClient('test-key')
+    const outcome = await client.read(Buffer.from([0xff, 0xd8, 0xff]), 'image/jpeg')
+
+    expect(outcome.ok).toBe(false)
+    expect(outcome.reason).toContain('Gemini の応答にテキストが含まれていません')
+    expect(mocks.generateContent).toHaveBeenCalledTimes(1)
+  })
+
   it('呼び出し回数の上限に達したときの理由は従来の文言', () => {
     const client = new OcrClient('test-key', undefined, undefined, CONFIG.geminiMaxCallsPerDay)
     expect(client.budgetExhausted).toBe(true)

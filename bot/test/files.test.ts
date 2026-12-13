@@ -101,7 +101,7 @@ describe('保護ガード（§7.4・テスト7）', () => {
     expect(isWritableTimetableFile('timetable_vacation_SEASON_weekday.json')).toBe(false)
     expect(isWritableTimetableFile('../../../etc/passwd')).toBe(false)
     expect(isWritableTimetableFile('news.json')).toBe(false)
-    expect(() => assertWritable('timetable_closed.json')).toThrow()
+    expect(() => assertWritable('timetable_closed.json')).toThrow(/書込を許可されていないファイル名です: timetable_closed\.json/)
   })
 
   it('削除はイベントファイルのみ許可する', () => {
@@ -111,6 +111,6 @@ describe('保護ガード（§7.4・テスト7）', () => {
     expect(isDeletableTimetableFile('timetable_vacation_summer_weekday.json')).toBe(false)
     expect(isDeletableTimetableFile('timetable_closed.json')).toBe(false)
     expect(isDeletableTimetableFile('timetable_special.json')).toBe(false)
-    expect(() => assertDeletable('timetable_weekday.json')).toThrow()
+    expect(() => assertDeletable('timetable_weekday.json')).toThrow(/削除を許可されていないファイル名です: timetable_weekday\.json/)
   })
 })

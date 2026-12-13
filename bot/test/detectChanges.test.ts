@@ -329,6 +329,48 @@ describe('同一 URL の再検証（S2-BOT-01）', () => {
 // 休暇期間中まで warn にすると、差分ゼロの日も毎日「⚠ 要確認」メールが届いてしまう。
 // ---------------------------------------------------------------------------
 
+// 2026-12-13 の監査 F084: 通常ダイヤが複数並ぶとき（前期・後期の移行期など）の選び方と、同じ季節の長期休暇の 2 件目
+describe('通常ダイヤが複数あるときの選択と、同じ季節の長期休暇', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  const at = (name: string, start: string | undefined): ClassifiedLink => {
+    const url = `https://www.fukuyama-u.ac.jp/wp-content/uploads/${name}.jpg`
+    return { ...regularLink(), url, rawHref: url, start, normalizedLine: `${name} 時刻表はコチラ` }
+  }
+
+  it('今日までに始まるもののうち開始日が最新の 1 件だけを取り込み、ほかは理由とともに知らせる', async () => {
+    const calls = stubFetch(() => imageResponse(jpeg(0xe0)))
+    const older = at('zenki', '2026-04-04')
+    const newer = at('kouki', '2026-07-01')
+    const future = at('next', '2026-09-25')
+    const unparsable = at('unknown', undefined)
+
+    const { decisions, warnings } = await detectChanges([older, newer, future, unparsable], { version: 1 }, TODAY)
+
+    expect(decisions.map((d) => [d.key, d.link.url, d.action])).toEqual([['regular', newer.url, 'ocr']])
+    expect(calls.map((c) => c.url)).toEqual([newer.url])
+    expect(warnings.map((w) => [w.code, w.level, w.url])).toEqual([
+      ['regular_unparsable_start', 'warn', unparsable.url],
+      ['regular_future_start', 'info', future.url],
+      ['regular_superseded', 'info', older.url],
+    ])
+  })
+
+  it('同じ季節の長期休暇が 2 件あれば、2 件目は取り込まずに warn', async () => {
+    stubFetch(() => imageResponse(jpeg(0xe0)))
+    const vacation = (name: string): ClassifiedLink => {
+      const url = `https://www.fukuyama-u.ac.jp/wp-content/uploads/${name}.jpg`
+      return { ...regularLink(), url, rawHref: url, kind: 'vacation', season: 'summer', start: '2026-08-17', end: '2026-09-23', normalizedLine: name }
+    }
+    const { decisions, warnings } = await detectChanges([vacation('first'), vacation('second')], { version: 1 }, TODAY)
+
+    expect(decisions.map((d) => [d.key, d.link.url])).toEqual([['vacation:summer', vacation('first').url]])
+    expect(warnings.filter((w) => w.code === 'vacation_duplicate_season').map((w) => [w.level, w.url])).toEqual([
+      ['warn', vacation('second').url],
+    ])
+  })
+})
+
 describe('通常ダイヤのリンクが無いときの警告レベル', () => {
   afterEach(() => {
     vi.unstubAllGlobals()

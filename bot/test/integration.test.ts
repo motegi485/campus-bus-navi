@@ -1,16 +1,18 @@
 /**
  * エンドツーエンド検証（ネットワーク・書き込みなし）。
  * 2026-08-01 のライブ凍結スナップショット＋ fixtures の中間構造を使って、
- * 抽出 → 分類 → 変更検知（画像取得はスタブ）→ 組み立て → 検証 → カレンダー → 実行レポート
- * までを通し、実走したときに何が起きるかを固定する。
+ * 抽出 → 分類 → 組み立て → 検証 → カレンダー → 実行レポートまでを通し、実走したときに何が起きるかを固定する。
+ *
+ * 多くのテストは変更検知（detectChanges）を通さず、決定は decisionsFor が全リンクを「新規（ocr）」として作る。
+ * 冪等性の describe の「変更検知を通した同じ日の 2 回目」だけは、fetch をスタブして detectChanges を通す。
  */
 
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { extractLinks, classifyLinks } from '../src/extractLinks.js'
-import { logicalKey, type ChangeDecision } from '../src/detectChanges.js'
+import { detectChanges, logicalKey, type ChangeDecision } from '../src/detectChanges.js'
 import { buildPlan } from '../src/plan.js'
 import { buildReport } from '../src/report.js'
 import { parseHolidayCsv } from '../src/holidays.js'
@@ -339,5 +341,67 @@ describe('統合: 2回目の実行（冪等性・AC-3）', () => {
     expect(second.calendar.changes).toEqual([])
     expect(second.calendar.nextOverrides).toEqual(first.planned.calendar.nextOverrides)
     expect(second.nextState.managed_overrides).toEqual(first.planned.nextState.managed_overrides)
+    // state 全体も変わらない（同じ日の再実行で state.json だけの差分を作らない）
+    expect(second.nextState).toEqual(merged)
+  })
+
+  /**
+   * 変更検知（detectChanges）を通す。画像の取得は fetch のスタブで、外へは出ない。
+   * 1 回目は新規の画像として取り込み、同じ日の 2 回目は取得もせずに「変化なし」になり、何も変えない。
+   */
+  describe('変更検知を通した同じ日の 2 回目', () => {
+    afterEach(() => { vi.unstubAllGlobals() })
+
+    function plan(decisions: ChangeDecision[], intermediates: Map<string, Intermediate>, state: State, liveOverrides: Record<string, string>, exists: (f: string) => boolean) {
+      const classified = classifyLinks(extractLinks(read('page_snapshot_20260801.html')).links, TODAY)
+      return buildPlan({
+        decisions,
+        intermediates,
+        needsReviewLinks: classified.filter((c) => c.kind === 'needs_review'),
+        presentUrls: new Set(classified.map((c) => c.url)),
+        state,
+        liveOverrides,
+        holidays,
+        today: TODAY,
+        runAt: RUN_AT,
+        readTimetable: baselineRead,
+        timetableExists: exists,
+      })
+    }
+
+    it('2 回目は画像を取りに行かず、ファイル・カレンダー・state のどれも変えない', async () => {
+      const classified = classifyLinks(extractLinks(read('page_snapshot_20260801.html')).links, TODAY)
+      // URL ごとに違う JPEG（SHA-256 が衝突しないように URL を本文に入れる）
+      vi.stubGlobal('fetch', vi.fn(async (url: string) =>
+        new Response(Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(url)]), {
+          status: 200,
+          headers: { 'content-type': 'image/jpeg' },
+        })))
+      const day1 = await detectChanges(classified, { version: 1 }, TODAY)
+      expect(day1.decisions.filter((d) => d.action === 'ocr').map((d) => d.key).sort()).toEqual(
+        Object.keys(INTERMEDIATES).sort(),
+      )
+      const intermediates = new Map(Object.entries(INTERMEDIATES).map(([key, file]) => [key, readJson<Intermediate>(file)]))
+      const first = plan(day1.decisions, intermediates, { version: 1 }, { ...liveRules.overrides }, baselineExists)
+      expect(first.filePlans.length).toBeGreaterThan(0)
+
+      const fetch = vi.fn(async () => { throw new Error('同じ日の 2 回目は画像を取りに行かない') })
+      vi.stubGlobal('fetch', fetch)
+      const merged = JSON.parse(JSON.stringify(first.nextState)) as State
+      const day2 = await detectChanges(classified, merged, TODAY)
+      expect(fetch).not.toHaveBeenCalled()
+      expect(day2.decisions.map((d) => d.action).filter((a) => a === 'ocr')).toEqual([])
+
+      const second = plan(
+        day2.decisions,
+        new Map(),
+        merged,
+        { ...first.calendar.nextOverrides },
+        (fileName) => first.filePlans.some((f) => f.fileName === fileName) || baselineExists(fileName),
+      )
+      expect(second.filePlans).toEqual([])
+      expect(second.calendar.changes).toEqual([])
+      expect(second.nextState).toEqual(merged)
+    })
   })
 })

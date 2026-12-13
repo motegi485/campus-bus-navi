@@ -107,6 +107,35 @@ describe('リダイレクトの追従と検査（F-009）', () => {
     }))
     await expect(fetchWithTimeout(`${HOST}/start.jpg`, OPTIONS)).rejects.toThrow(/リダイレクトが/)
   })
+
+  it('相対の Location は今の URL を基準に絶対 URL にしてから辿る', async () => {
+    const calls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      calls.push(url)
+      if (calls.length === 1) return new Response(null, { status: 302, headers: { location: '../final.jpg' } })
+      return streamResponse(128)
+    }))
+
+    const res = await fetchWithTimeout(`${HOST}/a/b/start.jpg`, OPTIONS)
+    expect(res.ok).toBe(true)
+    expect(calls).toEqual([`${HOST}/a/b/start.jpg`, `${HOST}/a/final.jpg`])
+  })
+
+  it('相対の Location でも、絶対 URL にした行き先のホストを検査し直す（// で始まる別ホストへは出ない）', async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 302, headers: { location: '//evil.example.com/a.jpg' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(fetchWithTimeout(`${HOST}/start.jpg`, OPTIONS)).rejects.toThrow(/許可されていないホスト/)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('Location の無い 3xx は辿らずに ok: false（その状態コード）を返す', async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 302 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const res = await fetchWithTimeout(`${HOST}/start.jpg`, OPTIONS)
+    expect(res).toMatchObject({ ok: false, status: 302, url: `${HOST}/start.jpg` })
+    expect(res.buffer.byteLength).toBe(0)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('掲載ページ取得の 1 回だけの再試行（v1.20）', () => {
@@ -160,7 +189,7 @@ describe('掲載ページ取得の 1 回だけの再試行（v1.20）', () => {
   it('許可外ホストは再試行せず、fetch も呼ばない', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
-    await expect(fetchPage('https://evil.example.com/', { retryDelayMs: 0 })).rejects.toThrow()
+    await expect(fetchPage('https://evil.example.com/', { retryDelayMs: 0 })).rejects.toThrow(/許可されていないホスト/)
     expect(fetchMock).not.toHaveBeenCalled()
   })
 

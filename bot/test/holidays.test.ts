@@ -1,12 +1,58 @@
-import { describe, it, expect, afterEach, vi } from 'vitest'
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import iconv from 'iconv-lite'
 import { fetchHolidays, parseHolidayCsv } from '../src/holidays.js'
 import { CONFIG } from '../src/config.js'
+import type { Holiday, HolidaysCache } from '../src/types.js'
 
 const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures')
+
+/**
+ * fetchHolidays が読む既存キャッシュ（bot/holidays.json）は Bot が書き換えるので、テストでは合成した値に差し替える。
+ * 同梱ファイルそのものの健全性は、下の「同梱の holidays.json」のテストがわざと実ファイルを読んで確かめる。
+ */
+const fake = vi.hoisted(() => ({ cache: null as import('../src/types.js').HolidaysCache | null }))
+vi.mock('../src/files.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/files.js')>()),
+  readHolidaysCache: () => fake.cache,
+}))
+
+/** 合成キャッシュの取得日と最終の収録日 */
+const CACHE_FETCHED_DAY = '2026-08-01'
+const CACHE_LAST_DAY = '2027-11-23'
+
+function addDays(date: string, days: number): string {
+  const [y, m, d] = date.split('-').map(Number) as [number, number, number]
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10)
+}
+
+/** 祝日の一覧を、内閣府 CSV と同じ形（Shift_JIS・CRLF・ゼロ埋めなし）にする */
+function csvBuffer(holidays: Holiday[]): Buffer {
+  const rows = holidays.map((h) => {
+    const [y, m, d] = h.date.split('-')
+    return `${Number(y)}/${Number(m)}/${Number(d)},${h.name}`
+  })
+  return iconv.encode(['国民の祝日・休日月日,国民の祝日・休日名称', ...rows].join('\r\n') + '\r\n', 'Shift_JIS')
+}
+
+/** 2026-01-01 から CACHE_LAST_DAY まで 7 日おきの合成キャッシュ（source_sha256 は csvBuffer の内容から作る） */
+function syntheticCache(): HolidaysCache {
+  const holidays: Holiday[] = []
+  for (let date = '2026-01-01'; date < CACHE_LAST_DAY; date = addDays(date, 7)) holidays.push({ date, name: 'テスト祝日' })
+  holidays.push({ date: CACHE_LAST_DAY, name: '最終日' })
+  return {
+    fetched_at: `${CACHE_FETCHED_DAY}T00:00:00+09:00`,
+    source_sha256: createHash('sha256').update(csvBuffer(holidays)).digest('hex'),
+    holidays,
+  }
+}
+
+beforeEach(() => {
+  fake.cache = syntheticCache()
+})
 
 describe('テスト8: 祝日CSV（FR-10）', () => {
   const buffer = readFileSync(path.join(FIXTURES, 'holidays_sample.csv'))
@@ -74,10 +120,9 @@ describe('テスト8: 祝日CSV（FR-10）', () => {
 describe('痩せた祝日CSVを採用しない（S2-BOT-03）', () => {
   afterEach(() => { vi.unstubAllGlobals() })
 
-  /** 指定した行だけを持つ Shift_JIS の CSV を HTTP 200 で返す */
-  function stubCsv(rows: string[]) {
-    const csv = ['国民の祝日・休日月日,国民の祝日・休日名称', ...rows].join('\r\n') + '\r\n'
-    const body = iconv.encode(csv, 'Shift_JIS')
+  /** 指定した祝日だけを持つ Shift_JIS の CSV を HTTP 200 で返す */
+  function stubCsv(holidays: Holiday[]) {
+    const body = csvBuffer(holidays)
     vi.stubGlobal('fetch', vi.fn(async () => new Response(body, {
       status: 200,
       headers: { 'content-type': 'text/csv' },
@@ -85,36 +130,40 @@ describe('痩せた祝日CSVを採用しない（S2-BOT-03）', () => {
   }
 
   it('遠未来 1 行だけの応答は採用せず、既存キャッシュを維持して警告する', async () => {
-    stubCsv(['2030/1/1,元日'])
+    stubCsv([{ date: '2030-01-01', name: '元日' }])
     const result = await fetchHolidays('2026-08-01')
     expect(result.cacheToWrite).toBeNull()
     expect(result.warnings.map((w) => w.code)).toContain('holiday_csv_suspicious')
-    // 既存キャッシュ（1,000 件超）がそのまま使われること
-    expect(result.holidays.length).toBeGreaterThan(1000)
-    expect(result.holidays).toContainEqual({ date: '2026-08-11', name: '山の日' })
+    // 既存キャッシュがそのまま使われること
+    expect(result.holidays).toEqual(fake.cache!.holidays)
   })
 
   it('既存キャッシュ比で大きく減った応答も採用しない', async () => {
-    const rows = Array.from({ length: 50 }, (_, i) => `2026/1/${i + 1},テスト`).slice(0, 31)
+    // 既存の 7 割を下回る件数（合成キャッシュは 100 件ほど）
+    const rows = fake.cache!.holidays.slice(0, Math.floor(fake.cache!.holidays.length * CONFIG.holidayMinRatioVsCache) - 1)
     stubCsv(rows)
     const result = await fetchHolidays('2026-08-01')
     expect(result.cacheToWrite).toBeNull()
     expect(result.warnings.map((w) => w.code)).toContain('holiday_csv_suspicious')
   })
 
-  it('十分な件数の応答は従来どおり採用する', async () => {
-    // 既存キャッシュ（同梱 holidays.json）と同じ内容を返せば、sha256 一致で採用経路に入る
-    const cache = JSON.parse(
-      readFileSync(path.resolve(FIXTURES, '..', 'holidays.json'), 'utf-8')
-    ) as { holidays: { date: string; name: string }[] }
-    const rows = cache.holidays.map((h) => {
-      const [y, m, d] = h.date.split('-')
-      return `${Number(y)}/${Number(m)}/${Number(d)},${h.name}`
-    })
-    stubCsv(rows)
+  it('既存キャッシュと同じ内容の応答は、sha256 の一致でキャッシュを書き換えずに使う', async () => {
+    stubCsv(fake.cache!.holidays)
     const result = await fetchHolidays('2026-08-01')
     expect(result.warnings.map((w) => w.code)).not.toContain('holiday_csv_suspicious')
-    expect(result.holidays.length).toBe(cache.holidays.length)
+    expect(result.cacheToWrite).toBeNull()
+    expect(result.holidays).toEqual(fake.cache!.holidays)
+    expect(result.source).toEqual({ fetched_at: fake.cache!.fetched_at, sha256: fake.cache!.source_sha256 })
+  })
+
+  it('十分な件数の新しい内容は採用し、キャッシュを書き換える', async () => {
+    const added = [...fake.cache!.holidays, { date: '2027-12-01', name: '追加' }]
+    stubCsv(added)
+    const result = await fetchHolidays('2026-08-01')
+    expect(result.warnings.map((w) => w.code)).not.toContain('holiday_csv_suspicious')
+    expect(result.holidays).toEqual(added)
+    expect(result.cacheToWrite?.holidays).toEqual(added)
+    expect(result.cacheToWrite?.source_sha256).toBe(createHash('sha256').update(csvBuffer(added)).digest('hex'))
   })
 
   it('同梱の holidays.json 初期キャッシュが CSV と同じ内容を持つ', () => {
@@ -150,8 +199,10 @@ describe('祝日キャッシュの鮮度と将来カバレッジ（F-020）', ()
   // 実害は将来カバレッジの警告が見張る。経過日数だけを理由に恒久障害とは書かない
   it('取得失敗が続いても毎回 cache_fallback の warn を出し、キャッシュの経過日数だけでは警告を足さない', async () => {
     stubFetchFailure()
-    // 同梱キャッシュの fetched_at は 2026-08-01。300 日後でも、収録（2027-11-23 まで）は 120 日先に届く
-    const result = await fetchHolidays('2027-06-01')
+    // キャッシュの取得日から 300 日後。収録の最終日は、そこから holidayCoverageMinDays 先より後にある
+    const today = addDays(CACHE_FETCHED_DAY, 300)
+    expect(addDays(today, CONFIG.holidayCoverageMinDays) <= CACHE_LAST_DAY).toBe(true)
+    const result = await fetchHolidays(today)
     const codes = result.warnings.map((w) => w.code)
     expect(codes).toContain('holiday_csv_network_error')
     expect(codes).toContain('holiday_csv_cache_fallback')
@@ -175,16 +226,15 @@ describe('祝日キャッシュの鮮度と将来カバレッジ（F-020）', ()
     )
   })
 
-  it('収録の最終日が近づいたら coverage 警告を出す', async () => {
+  it('収録の最終日が holidayCoverageMinDays 先に届かなくなったら coverage 警告を出す', async () => {
     stubFetchFailure()
-    // 同梱キャッシュの最終収録日は 2027-11-23。その直前まで進めれば horizon に届かない
-    const result = await fetchHolidays('2027-11-01')
+    const result = await fetchHolidays(addDays(CACHE_LAST_DAY, -CONFIG.holidayCoverageMinDays + 1))
     expect(result.warnings.map((w) => w.code)).toContain('holiday_coverage_short')
   })
 
-  it('十分な将来カバレッジがあれば coverage 警告は出さない', async () => {
+  it('収録の最終日がちょうど holidayCoverageMinDays 先なら coverage 警告は出さない', async () => {
     stubFetchFailure()
-    const result = await fetchHolidays('2026-08-01')
+    const result = await fetchHolidays(addDays(CACHE_LAST_DAY, -CONFIG.holidayCoverageMinDays))
     expect(result.warnings.map((w) => w.code)).not.toContain('holiday_coverage_short')
     // 前提: 上限・閾値がこの検証の意味を保つ範囲にあること
     expect(CONFIG.holidayCoverageMinDays).toBeGreaterThan(0)

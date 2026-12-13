@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { applySpecials, buildPlan, reconcileEvents, type PlanInput } from '../src/plan.js'
 import { detectChanges, type ChangeDecision } from '../src/detectChanges.js'
 import { CONFIG } from '../src/config.js'
@@ -1313,6 +1314,31 @@ describe('内容を理由に拒否した画像の記録（rejected_images）', (
     })
     expect(planned.failedEvents[0]!.retry).toBe(false)
     expect(planned.filePlans).toEqual([])
+  })
+
+  // 2026-12-13 の監査 F084: 通常ダイヤ・長期休暇は注記があっても取り込み、warn で元画像の確認を促す（拒否は event だけ）
+  it('通常ダイヤの画像に特殊便の注記があれば、取り込んだうえで irregular_notes_detected を出す', () => {
+    const REGULAR_URL = 'https://www.fukuyama-u.ac.jp/wp-content/uploads/2026/04/R8.jpg'
+    const intermediate = JSON.parse(
+      readFileSync(new URL('../fixtures/intermediate/regular.json', import.meta.url), 'utf-8'),
+    ) as Intermediate
+    intermediate.day_types[0]!.irregular_notes = true
+    const link: ClassifiedLink = {
+      url: REGULAR_URL, rawHref: REGULAR_URL, anchorText: '時刻表はコチラ',
+      lineText: '2026年4月4日（土）～ 通常授業日／休業日 時刻表はコチラ',
+      normalizedLine: '2026年4月4日（土）～ 通常授業日／休業日 時刻表はコチラ',
+      kind: 'regular', start: '2026-04-04',
+    }
+    const planned = runOct({
+      decisions: [{ key: 'regular', link, action: 'ocr', reason: '新規の時刻表画像です。', sha256: 'sha-r', imageUrl: REGULAR_URL, check: { checked_at: OCT_TODAY } }],
+      intermediates: new Map([['regular', intermediate]]),
+      presentUrls: new Set([REGULAR_URL]),
+    })
+    expect(planned.warnings.filter((w) => w.code === 'irregular_notes_detected').map((w) => [w.level, w.url])).toEqual([
+      ['warn', REGULAR_URL],
+    ])
+    expect(planned.filePlans.map((f) => f.fileName).sort()).toEqual(['timetable_holiday.json', 'timetable_weekday.json'])
+    expect(planned.nextState.rejected_images).toBeUndefined()
   })
 
   it('掲示から消えた URL（presentUrls に無い）の記録は捨てる', () => {

@@ -28,11 +28,13 @@ describe('取得先の許可判定（F-009）', () => {
     if (!result.ok) expect(result.reason).toMatch(/https 以外/)
   })
 
-  it('ループバック・プライベート IP 直指定は通さない', () => {
-    expect(checkUrl('https://127.0.0.1:3000/private.jpg', ALLOW).ok).toBe(false)
-    expect(checkUrl('https://169.254.169.254/latest/meta-data', ALLOW).ok).toBe(false)
-    expect(checkUrl('https://[::1]/private.jpg', ALLOW).ok).toBe(false)
-  })
+  it.each(['https://127.0.0.1:3000/private.jpg', 'https://169.254.169.254/latest/meta-data', 'https://[::1]/private.jpg'])(
+    'ループバック・プライベート IP 直指定は通さない（IP の検査で落とす）: %s',
+    (raw) => {
+      // 許可ホストの検査でも落ちるので、理由まで見ないと IP の検査が消えても気づけない
+      expect(checkUrl(raw, ALLOW)).toMatchObject({ ok: false, reason: expect.stringMatching(/IP アドレス直指定/) })
+    },
+  )
 
   it('資格情報付き URL は通さない', () => {
     const result = checkUrl('https://user:pass@www.fukuyama-u.ac.jp/a.jpg', ALLOW)
@@ -40,9 +42,10 @@ describe('取得先の許可判定（F-009）', () => {
     if (!result.ok) expect(result.reason).toMatch(/資格情報/)
   })
 
-  it('URL として解釈できない文字列は通さない', () => {
-    expect(checkUrl('javascript:alert(1)', ALLOW).ok).toBe(false)
-    expect(checkUrl('not a url', ALLOW).ok).toBe(false)
+  it('URL として解釈できない文字列と、https 以外のスキームは、それぞれの理由で通さない', () => {
+    // javascript: は new URL で解釈できるので、スキームの検査で落ちる
+    expect(checkUrl('javascript:alert(1)', ALLOW)).toMatchObject({ ok: false, reason: expect.stringMatching(/https 以外/) })
+    expect(checkUrl('not a url', ALLOW)).toMatchObject({ ok: false, reason: expect.stringMatching(/解釈できません/) })
   })
 
   it('assertAllowedUrl は許可外で例外を投げる', () => {

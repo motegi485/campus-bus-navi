@@ -169,6 +169,10 @@ describe('read() の irregular_notes（採用した一致ペアだけで OR）',
 
   async function readWith(...reads: Intermediate[]) {
     const spy = vi.spyOn(OcrClient.prototype as unknown as ReadOnceHost, 'readOnce')
+    // 積んだ読みを使い切ったら、本物の readOnce（実 SDK・throttle の待ち）へ落とさずにすぐ失敗させる
+    spy.mockImplementation(async () => {
+      throw new Error('readWith: 積んだ読みを使い切りました')
+    })
     for (const r of reads) spy.mockResolvedValueOnce(r)
     try {
       const client = new OcrClient('dummy-key')

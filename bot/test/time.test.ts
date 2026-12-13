@@ -4,8 +4,30 @@
  * eachDate は以前、長すぎる期間を黙って 1000 日で切り捨てていた。年を誤読した期間が
  * 途中まで有効な日付として扱われるので、上限を超えたら例外にしている。
  */
-import { describe, it, expect } from 'vitest'
-import { daysInclusive, eachDate } from '../src/time.js'
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { daysInclusive, eachDate, todayJst } from '../src/time.js'
+
+describe('todayJst', () => {
+  const originalTz = process.env.TZ
+  afterEach(() => {
+    vi.useRealTimers()
+    if (originalTz === undefined) delete process.env.TZ
+    else process.env.TZ = originalTz
+  })
+
+  it('日付の境目は JST の 0 時（UTC の 15 時）で、実行環境の TZ に依らない', () => {
+    // JST の開発機でも、ローカル時刻で日付を出す実装なら落ちるように、実行環境の TZ を UTC にする
+    process.env.TZ = 'UTC'
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.UTC(2026, 7, 1, 14, 59, 59))
+    expect(todayJst()).toBe('2026-08-01')
+    vi.setSystemTime(Date.UTC(2026, 7, 1, 15, 0, 0))
+    expect(todayJst()).toBe('2026-08-02')
+    // 定時実行（07:00 JST）は UTC では前日の 22:00
+    vi.setSystemTime(Date.UTC(2026, 7, 1, 22, 30, 0))
+    expect(todayJst()).toBe('2026-08-02')
+  })
+})
 
 describe('daysInclusive', () => {
   it.each([

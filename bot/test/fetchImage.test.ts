@@ -1,5 +1,6 @@
 /**
- * 画像・学年暦 PDF の取得の「一時的な失敗は 1 回だけ取り直す」（2026-12-13 の監査の F063）。
+ * 画像・学年暦 PDF の取得の「一時的な失敗は 1 回だけ取り直す」（2026-12-13 の監査の F063）と、
+ * 学年暦 PDF の条件付き GET・中身の確認（同 F088）。
  * グローバル fetch をスタブするだけで、実ネットワークへは一切出ない。
  */
 
@@ -180,5 +181,35 @@ describe('学年暦 PDF の取得: 一時的な失敗は 1 回だけ取り直す
 
     expect(result).toEqual({ status: 'not_modified', etag: '"p2"', lastModified: '' })
     expect(calls).toHaveLength(1)
+  })
+})
+
+describe('学年暦 PDF の取得: 条件付き GET と中身の確認', () => {
+  it('検証子を渡すと If-None-Match と If-Modified-Since を付けて取りに行き、渡さなければ付けない', async () => {
+    const sent: Array<Record<string, string>> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        sent.push(init.headers as Record<string, string>)
+        return new Response(PDF, { status: 200 })
+      }),
+    )
+    const lastModified = 'Wed, 01 Apr 2026 00:00:00 GMT'
+
+    await fetchPdf(PDF_URL, { etag: '"p1"', lastModified })
+    await fetchPdf(PDF_URL)
+
+    expect(sent[0]).toMatchObject({ 'if-none-match': '"p1"', 'if-modified-since': lastModified })
+    expect(Object.keys(sent[1]!).filter((k) => k.startsWith('if-'))).toEqual([])
+  })
+
+  it('Content-Type が PDF でも、中身が PDF でなければ error（Gemini へ渡さない）', async () => {
+    stubSequence({
+      [PDF_URL]: [() => new Response('<html>maintenance</html>', { status: 200, headers: { 'content-type': 'application/pdf' } })],
+    })
+
+    const result = await fetchPdf(PDF_URL)
+
+    expect(result).toEqual({ status: 'error', reason: 'PDF ではないデータが返りました（Content-Type: application/pdf）' })
   })
 })

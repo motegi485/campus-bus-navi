@@ -323,6 +323,28 @@ describe('テスト6: calendar（FR-9）', () => {
     expect(Object.keys(result.managed.vacation)).toEqual([])
   })
 
+  it('期間が逆転した長期休暇は override を生成せず警告する', () => {
+    const state: State = {
+      version: 1,
+      vacations: {
+        summer: { url: 'u', sha256: 's', period: { start: '2026-09-23', end: '2026-08-17' }, derived: [], processed_at: 'x' },
+      },
+    }
+    const result = run({ state })
+    expect(result.warnings.filter((w) => w.code === 'vacation_period_invalid').map((w) => w.level)).toEqual(['warn'])
+    expect(Object.keys(result.managed.vacation)).toEqual([])
+  })
+
+  it('撤去した event のファイルは消すが、手動 override がまだ参照している ID のファイルは残す', () => {
+    const result = run({
+      liveOverrides: { ...liveRules.overrides, '2026-09-20': 'timetable_event_20260920' },
+      retiredEventIds: ['timetable_event_20260920', 'timetable_event_20260925'],
+    })
+    // 手動の指定（前回の管理集合に無いキー）は Bot が触らないので、参照が残る
+    expect(result.nextOverrides['2026-09-20']).toBe('timetable_event_20260920')
+    expect(result.deletions).toEqual(['timetable_event_20260925.json'])
+  })
+
   describe('長期休暇の期間の上限（92 日）', () => {
     const summer = (end: string): State => ({
       version: 1,
@@ -579,8 +601,9 @@ describe('テスト6c: 取り込めなかったイベント日の特別ダイヤ
       prevSuppressed: { '2026-09-21': 'timetable_special' },
       failedEventDates: ['2026-09-21'],
     })
-    expect(result.nextOverrides['2026-09-21']).not.toBe('timetable_event_20260921')
-    expect(result.nextOverrides['2026-09-21']).not.toBe('timetable_special')
+    // 下の段（3c の長期休暇）に落ちる。9/21 は夏季休業（9/1〜9/23）の中の祝日（敬老の日）なので休日ダイヤ
+    expect(result.nextOverrides['2026-09-21']).toBe('timetable_vacation_summer_holiday')
+    expect(result.managed.vacation['2026-09-21']).toBe('timetable_vacation_summer_holiday')
     expect(result.managed.event['2026-09-21']).toBeUndefined()
   })
 

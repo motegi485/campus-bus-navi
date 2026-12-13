@@ -5,9 +5,13 @@
  * - コミット対象の許可リスト（ALLOWED_PATHS_RE）が files.ts の書込みホワイトリストと一致すること
  * - token の復元（trap）、hook の無効化、install スクリプトの無効化、改名検出の無効化が残っていること
  * - run ブロックへ ${{ github.ref }} を直接展開していないこと（スクリプト注入の防止）
+ * - 全ワークフローの action の SHA 固定と checkout の persist-credentials: false
+ * - permissions・Guard ref・push の ref 条件・timeout と runDeadlineMs の対応
+ * - Validate data のステップと、rebase 後の verify_tree での検証器の再実行
  */
 import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { repoPath, isWritableTimetableFile } from '../src/files.js'
 import { CONFIG } from '../src/config.js'
 
@@ -174,12 +178,26 @@ describe('timetable-sync.yml: push ステップの堅牢化', () => {
   })
 })
 
-/** `- name: Compose notification` から次のステップまでを抜き出す */
+/**
+ * `- name: <name>` から次のステップ（`- name:` でも `- uses:` でも）の手前までを抜き出す。
+ * 見つからなければ失敗させる（黙って空文字を検査しない）。
+ */
+function stepBlock(name: string, source: string = yml): string {
+  const start = source.indexOf(`\n      - name: ${name}\n`)
+  expect(start, name).toBeGreaterThan(-1)
+  const next = source.indexOf('\n      - ', start + 1)
+  return source.slice(start + 1, next === -1 ? undefined : next)
+}
+
+/** ステップの `if: ${{ ... }}` の中身を取り出す */
+function stepIf(step: string): string {
+  const m = step.match(/^\s*if: \$\{\{ (.+) \}\}\s*$/m)
+  expect(m, step.split('\n')[0]).not.toBeNull()
+  return m![1]!
+}
+
 function composeStep(): string {
-  const start = yml.indexOf('- name: Compose notification')
-  expect(start).toBeGreaterThan(-1)
-  const next = yml.indexOf('\n      - name:', start + 1)
-  return yml.slice(start, next === -1 ? undefined : next)
+  return stepBlock('Compose notification')
 }
 
 describe('timetable-sync.yml: 反映済みの知らせと取り消し手順の出し分け', () => {
@@ -244,13 +262,7 @@ describe('timetable-sync.yml: 失敗メールの判定と、止まったステ�
 })
 
 describe('timetable-sync.yml: 実行成果物の保存', () => {
-  /** `- name: Upload run artifacts` から次のステップまでを抜き出す */
-  function uploadStep(): string {
-    const start = yml.indexOf('- name: Upload run artifacts')
-    expect(start).toBeGreaterThan(-1)
-    const next = yml.indexOf('\n      - name:', start + 1)
-    return yml.slice(start, next === -1 ? undefined : next)
-  }
+  const uploadStep = (): string => stepBlock('Upload run artifacts')
 
   it('隠しディレクトリ bot/.out を成果物に含める（既定では除外され 1 件も残らなかった）', () => {
     const step = uploadStep()
@@ -261,5 +273,112 @@ describe('timetable-sync.yml: 実行成果物の保存', () => {
   it('対象パスは bot/.out に限る（.git などほかの隠しファイルを上げない）', () => {
     const paths = [...uploadStep().matchAll(/^\s*path: (.+)$/gm)].map((m) => m[1]!.trim())
     expect(paths).toEqual(['bot/.out/**'])
+  })
+})
+
+/** コメント行を除いたワークフローの本文（コメントの中の語に一致させない） */
+function withoutComments(text: string): string {
+  return text
+    .split('\n')
+    .filter((l) => !/^\s*#/.test(l))
+    .join('\n')
+}
+
+describe('.github/workflows の全ワークフロー: action の固定と checkout の資格情報', () => {
+  const dir = repoPath('.github', 'workflows')
+  const files = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f))
+  const read = (file: string): string => withoutComments(readFileSync(join(dir, file), 'utf-8').replace(/\r\n/g, '\n'))
+
+  it('一覧に timetable-sync.yml が入っている（空の一覧で素通りさせない）', () => {
+    expect(files).toContain('timetable-sync.yml')
+  })
+
+  it.each(files)('%s: uses の action はすべて full commit SHA で固定し、版をコメントで添える', (file) => {
+    const uses = [...read(file).matchAll(/^\s*(?:-\s+)?uses:\s*(.+)$/gm)].map((m) => m[1]!.trim())
+    expect(uses.length).toBeGreaterThan(0)
+    for (const u of uses) {
+      expect(u, u).toMatch(/^[\w.-]+\/[\w./-]+@[0-9a-f]{40} # v\S+$/)
+    }
+  })
+
+  it.each(files)('%s: checkout は資格情報を残さない（persist-credentials: false）', (file) => {
+    const text = read(file)
+    // `- uses:` の形でも、`- name:` の下に `uses:` を書く形でも拾う
+    const at = [...text.matchAll(/uses: actions\/checkout@/g)].map((m) => m.index!)
+    if (file === 'timetable-sync.yml') expect(at.length).toBeGreaterThan(0)
+    for (const i of at) {
+      const start = text.lastIndexOf('\n      - ', i)
+      const next = text.indexOf('\n      - ', i)
+      expect(text.slice(start, next === -1 ? undefined : next)).toMatch(/^\s*persist-credentials: false\s*$/m)
+    }
+  })
+})
+
+describe('timetable-sync.yml: 権限・ref のガード・締切', () => {
+  const code = withoutComments(yml)
+
+  it('permissions は最上位の contents: write の 1 行だけで、job ごとの permissions を持たない', () => {
+    const m = code.match(/^permissions:\n((?: {2,}.+\n)+)/m)
+    expect(m).not.toBeNull()
+    expect(m![1]!.trimEnd().split('\n').map((l) => l.trim())).toEqual(['contents: write'])
+    expect(code.match(/^\s*permissions:/gm)).toHaveLength(1)
+  })
+
+  it('最初のステップは Guard ref で、dry_run でない main 以外の ref を exit 1 で止める', () => {
+    const firstStep = code.indexOf('\n      - ', code.indexOf('\n    steps:\n'))
+    expect(code.slice(firstStep + 1)).toMatch(/^ {6}- name: Guard ref\n/)
+    const guard = stepBlock('Guard ref', code)
+    expect(stepIf(guard)).toBe("inputs.dry_run != true && github.ref != 'refs/heads/main'")
+    expect(guard).toMatch(/^\s*exit 1\s*$/m)
+  })
+
+  it('Commit and push は main と dry_run でないことを自分の if でも確かめる', () => {
+    const cond = stepIf(stepBlock('Commit and push', code))
+    expect(cond).toContain("github.ref == 'refs/heads/main'")
+    expect(cond).toContain('inputs.dry_run != true')
+  })
+
+  it('job の timeout-minutes は Bot の runDeadlineMs より長い（締切で OCR を打ち切ったあとの検証・push・メールの分）', () => {
+    const m = code.match(/^\s*timeout-minutes: (\d+)\s*(?:#.*)?$/m)
+    expect(m).not.toBeNull()
+    expect(Number(m![1]) * 60_000).toBeGreaterThan(CONFIG.runDeadlineMs)
+  })
+})
+
+describe('timetable-sync.yml: 適用前のデータ検証', () => {
+  const code = withoutComments(yml)
+
+  it('Validate data は dry_run 以外で検証器を実行する', () => {
+    const step = stepBlock('Validate data', code)
+    expect(step).toMatch(/^\s*id: validate\s*$/m)
+    expect(stepIf(step)).toBe('inputs.dry_run != true')
+    expect(step).toMatch(/^\s*run: node scripts\/validate-data\.mjs\s*$/m)
+  })
+
+  it('ステップの順は Run sync → Validate data → Detect diff → Commit and push', () => {
+    const at = ['Run sync', 'Validate data', 'Detect diff', 'Commit and push'].map((n) =>
+      code.indexOf(`\n      - name: ${n}\n`),
+    )
+    expect(at.every((i) => i > -1), JSON.stringify(at)).toBe(true)
+    expect([...at].sort((a, b) => a - b)).toEqual(at)
+  })
+
+  it('Commit and push は既定の success() のまま（検証が失敗したら push しない）', () => {
+    expect(stepIf(stepBlock('Commit and push', code))).not.toMatch(/always\(\)|cancelled\(\)|failure\(\)/)
+  })
+
+  it('rebase のあと、2 回目の push の前に、verify_tree で検証器をもう一度通す', () => {
+    const step = stepBlock('Commit and push', code)
+    const fnStart = step.indexOf('verify_tree() {')
+    expect(fnStart).toBeGreaterThan(-1)
+    const fnBody = step.slice(fnStart, step.indexOf('\n          }\n', fnStart))
+    expect(fnBody).toMatch(/if ! node scripts\/validate-data\.mjs; then\n.*\n\s*return 1\n/)
+
+    const rebaseAt = step.indexOf('git pull --rebase')
+    const verifyAt = step.indexOf('verify_tree FETCH_HEAD', rebaseAt)
+    const retryPushAt = step.indexOf('git push origin HEAD:main', rebaseAt)
+    expect(rebaseAt).toBeGreaterThan(-1)
+    expect(verifyAt).toBeGreaterThan(rebaseAt)
+    expect(retryPushAt).toBeGreaterThan(verifyAt)
   })
 })

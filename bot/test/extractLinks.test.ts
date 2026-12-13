@@ -660,7 +660,15 @@ describe('テスト2: トリップワイヤー', () => {
 
   it('md-box の外にしかリンクが無い場合も例外を投げる', () => {
     const html = `<html><body><div class="other"><p>2026年4月4日 <a href="a.jpg">時刻表はコチラ</a></p></div></body></html>`
-    expect(() => extractLinks(html)).toThrow()
+    expect(() => extractLinks(html)).toThrow(/時刻表リンクが1件も抽出できませんでした/)
+  })
+
+  it('相対の href は掲載ページの URL を基準に絶対 URL にする', () => {
+    const html = box(`<p>2026年4月4日（土）～　通常授業日／休業日　<a href="/wp-content/uploads/2026/04/r8.jpg">時刻表はコチラ</a></p>`)
+    const { links } = extractLinks(html, undefined, TODAY)
+    expect(links.map((l) => [l.url, l.rawHref])).toEqual([
+      ['https://www.fukuyama-u.ac.jp/wp-content/uploads/2026/04/r8.jpg', 'https://www.fukuyama-u.ac.jp/wp-content/uploads/2026/04/r8.jpg'],
+    ])
   })
 
   it('画像リンクだが『時刻表』文言が無く行に日付がある場合は警告を出す（処理は継続）', () => {

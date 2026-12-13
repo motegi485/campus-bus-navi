@@ -138,6 +138,11 @@ describe('レポートのエスケープ（S3-BOT-08）', () => {
       'a（https://e.example/ b）'
     )
   })
+
+  it('単独の CR・NEL・行区切り・段落区切り・制御文字・DEL も 1 つの空白にする（CRLF は 1 つ）', () => {
+    const message = 'a\r\nb\rc\u0085d\u2028e\u2029f\u0000g\u001bh\u007fi\tj'
+    expect(formatWarning({ level: 'warn', code: 'x', message })).toBe('a b c d e f g h i j')
+  })
 })
 
 /**
