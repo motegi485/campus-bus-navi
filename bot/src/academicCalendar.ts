@@ -511,7 +511,8 @@ export function nextAcademicCalendars(
           `${result.fiscalYear}年度の学年暦を${before ? '読み直しました' : '取り込みました'}（${result.days.length} 日` +
           (before ? `、追加 ${added.length}・削除 ${removed.length}` : '') +
           '）。「学年暦から予約した授業日」の日付が学年暦 PDF と合っているか確認してください。' +
-          '誤っている日は calendar_rules.json の override を削除または変更すれば、以後 Bot は再生成しません。' +
+          '誤っている日は、calendar_rules.json の override の値を正しい時刻表 ID（祝日なら timetable_holiday）に書き換えてください。' +
+          '書き換えた日・削除した日は、以後 Bot は再生成しません。削除した日は、祝日でも曜日の既定のダイヤになります。' +
           '「要確認」の日（セルの色だけで判断した日）は自動では予約していません。授業があるなら手動で override を追加してください。',
         url: result.link.url,
       })

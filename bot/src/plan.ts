@@ -374,7 +374,10 @@ export function buildPlan(input: PlanInput): PlanOutput {
     // 残さない旧ファイル（過去日・猶予切れ）は撤去候補にする（載せないと管理外の孤児として残り続ける）
     const prevEntries = prevEventEntries(input.state, decision)
     const wantedDates = decision.effectiveDates ?? decision.link.dates ?? []
-    const grace = applyRemovalGrace(prevEntries, wantedDates, input.today, decision, warnings)
+    // 猶予の警告（撤去します・見つかりません）は、この画像の出力を実際に採用すると決まってから出す。
+    // 下の検証に落ちた回は何も書かず、撤去も数え上げもしないので、先に出すと実態と合わない
+    const graceWarnings: Warning[] = []
+    const grace = applyRemovalGrace(prevEntries, wantedDates, input.today, decision, graceWarnings)
     const keptIds = grace.keptDates.map((date) => eventIdForDate(date))
     // 猶予で残す日のファイルも、今回読んだ画像の内容で書き直す。旧画像の内容のまま残すと、
     // 後で日付が増えたときにそれが複製元に選ばれ、新しい日に古い時刻を書いてしまう
@@ -413,6 +416,7 @@ export function buildPlan(input: PlanInput): PlanOutput {
     }
     // 猶予日も同じ画像の出力なので、1件でも検証に落ちたら掲示に残る日を含めて書かない。
     if (graceValidationFailed) continue
+    warnings.push(...graceWarnings)
     for (const plan of plans) {
       filePlans.push(plan)
       plannedWrites.add(plan.fileName)

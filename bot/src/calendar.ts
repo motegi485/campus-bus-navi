@@ -185,7 +185,9 @@ export function calculateOverrides(input: CalendarInput): CalendarResult {
       warnings.push({
         level: 'warn',
         code: 'managed_override_deleted',
-        message: `管理していた override ${key} が calendar_rules.json から削除されていました。Bot は今後この日付の override を再生成しません。`,
+        message:
+          `管理していた override ${key} が calendar_rules.json から削除されていました。Bot は今後この日付の override を再生成しません。` +
+          'この日付は、祝日や長期休暇の日でも曜日の既定のダイヤになります。別のダイヤにする場合は、削除せずに値を書き換えてください。',
       })
       continue
     }
@@ -380,7 +382,10 @@ export function calculateOverrides(input: CalendarInput): CalendarResult {
   }
   for (const date of Object.keys(O)) {
     if (!(date in nextOverrides)) {
-      changes.push({ date, op: 'remove', id: O[date], reason: '過去日付の管理キー' })
+      // 今日以降の日が外れる原因（掲示の撤去・期間の変更・参照先の欠落）は、ここでは分からない。
+      // 断定せず、計算から外れたことだけを書く
+      const reason = isBefore(date, today) ? '過去日付の管理キー' : '今日以降の管理キー（Bot の計算から外れた）'
+      changes.push({ date, op: 'remove', id: O[date], reason })
     }
   }
 

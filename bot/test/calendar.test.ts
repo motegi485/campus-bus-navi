@@ -193,6 +193,31 @@ describe('テスト6: calendar（FR-9）', () => {
     expect(result.warnings.some((w) => w.code === 'managed_override_deleted')).toBe(true)
   })
 
+  it('(c2b) 人が学年暦の授業日を消した祝日は、祝日 baseline も張らず、曜日の既定になる（警告でそう案内する）', () => {
+    // 抑止は日付単位。誤った指定を直すときは、削除ではなく値を書き換えるよう案内する
+    const prevManaged = { ...managed(), academic: { '2026-10-12': 'timetable_weekday' } }
+    const result = run({ prevManaged })
+    expect(result.nextOverrides['2026-10-12']).toBeUndefined()
+    expect(result.managed.holiday['2026-10-12']).toBeUndefined()
+    const warning = result.warnings.find((w) => w.code === 'managed_override_deleted')!
+    expect(warning.message).toContain('曜日の既定のダイヤになります')
+    expect(warning.message).toContain('削除せずに値を書き換えてください')
+  })
+
+  it('(c2c) 今日以降の管理キーが計算から外れたときの理由は、原因を断定しない', () => {
+    // 長期休暇の期間が短くなり、9/23 が外れた（TODAY = 2026-08-01）
+    const prevManaged = managed({ vacation: { '2026-09-23': 'timetable_vacation_summer_holiday' } })
+    const liveOverrides = { ...liveRules.overrides, '2026-09-23': 'timetable_vacation_summer_holiday' }
+    const result = run({ liveOverrides, prevManaged, holidays: [] })
+    expect(result.changes).toContainEqual({
+      date: '2026-09-23',
+      op: 'remove',
+      id: 'timetable_vacation_summer_holiday',
+      reason: '今日以降の管理キー（Bot の計算から外れた）',
+    })
+    expect(isPastOverrideCleanupOnly(result.changes, TODAY)).toBe(false)
+  })
+
   it('(c3) 抑止リストにある日付は次回以降も再生成しない（削除が恒久的に効く）', () => {
     // 前回の実行で抑止リストに入った状態から再実行する
     const result = run({ prevSuppressed: { '2026-10-12': 'timetable_holiday' } })
