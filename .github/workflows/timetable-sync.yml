@@ -300,6 +300,7 @@ jobs:
         env:
           SYNC_OUTCOME: ${{ steps.sync.outcome }}
           VALIDATE_OUTCOME: ${{ steps.validate.outcome }}
+          DIFF_OUTCOME: ${{ steps.diff.outcome }}
           PUSH_OUTCOME: ${{ steps.push.outcome }}
           HAS_WARN: ${{ steps.sync.outputs.has_warn }}
           DATA_CHANGED: ${{ steps.diff.outputs.data_changed }}
@@ -313,10 +314,22 @@ jobs:
           stamp=$(date '+%Y-%m-%d %H:%M JST')
           short=$(date '+%m-%d')
 
+          # Detect diff の失敗も含める。失敗すると Commit and push が実行されず、PUSH_OUTCOME は
+          # failure にならない（skipped）。見ないと、反映できていないのに失敗メールにならない。
           failed=no
-          if [ "$SYNC_OUTCOME" != "success" ] || [ "$VALIDATE_OUTCOME" = "failure" ] || [ "$PUSH_OUTCOME" = "failure" ]; then
+          if [ "$SYNC_OUTCOME" != "success" ] || [ "$VALIDATE_OUTCOME" = "failure" ] || [ "$DIFF_OUTCOME" = "failure" ] || [ "$PUSH_OUTCOME" = "failure" ]; then
             failed=yes
           fi
+
+          # ステップの outcome（GitHub が決める固定の語）を、失敗メール用の言葉にする
+          outcome_label() {
+            case "$1" in
+              success) echo "成功" ;;
+              failure) echo "**失敗**" ;;
+              skipped) echo "実行されず" ;;
+              *) echo "$1" ;;
+            esac
+          }
 
           if [ "$failed" = "yes" ]; then
             send=yes
@@ -363,6 +376,21 @@ jobs:
             echo "- 実行ログ: ${RUN_URL}"
             if [ -n "$COMMIT_SHA" ]; then
               echo "- 反映コミット: ${REPO_URL}/commit/${COMMIT_SHA}"
+            fi
+            # 失敗メールには、どのステップで止まったかを出す（実行ログを開く前に見当が付くように）。
+            # 出すのは outcome を言い換えた固定の語だけで、エラー文などの外部由来の文字列は載せない。
+            if [ "$failed" = "yes" ]; then
+              echo
+              echo "どこで止まったか（理由は実行ログで確認してください）:"
+              echo
+              echo "- 取得と解析（Run sync）: $(outcome_label "$SYNC_OUTCOME")"
+              echo "- データ検証（Validate data）: $(outcome_label "$VALIDATE_OUTCOME")"
+              echo "- 差分の確認（Detect diff）: $(outcome_label "$DIFF_OUTCOME")"
+              echo "- コミットと push（Commit and push）: $(outcome_label "$PUSH_OUTCOME")"
+              if [ "$SYNC_OUTCOME" = "skipped" ]; then
+                echo
+                echo "「取得と解析」より前の準備のステップ（checkout・Node の用意・依存のインストールなど）で失敗しています。"
+              fi
             fi
             echo
             echo "---"

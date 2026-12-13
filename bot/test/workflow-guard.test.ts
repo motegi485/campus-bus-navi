@@ -174,15 +174,15 @@ describe('timetable-sync.yml: push ステップの堅牢化', () => {
   })
 })
 
-describe('timetable-sync.yml: 反映済みの知らせと取り消し手順の出し分け', () => {
-  /** `- name: Compose notification` から次のステップまでを抜き出す */
-  function composeStep(): string {
-    const start = yml.indexOf('- name: Compose notification')
-    expect(start).toBeGreaterThan(-1)
-    const next = yml.indexOf('\n      - name:', start + 1)
-    return yml.slice(start, next === -1 ? undefined : next)
-  }
+/** `- name: Compose notification` から次のステップまでを抜き出す */
+function composeStep(): string {
+  const start = yml.indexOf('- name: Compose notification')
+  expect(start).toBeGreaterThan(-1)
+  const next = yml.indexOf('\n      - name:', start + 1)
+  return yml.slice(start, next === -1 ? undefined : next)
+}
 
+describe('timetable-sync.yml: 反映済みの知らせと取り消し手順の出し分け', () => {
   it('push の結果（committed）を env 経由で受け取る', () => {
     expect(composeStep()).toMatch(/^\s*COMMITTED: \$\{\{ steps\.push\.outputs\.committed \}\}\s*$/m)
     // push のステップが committed を出力している
@@ -204,6 +204,42 @@ describe('timetable-sync.yml: 反映済みの知らせと取り消し手順の�
 
   it('末尾のファイルはコミット対象ではない', () => {
     expect(loadAllowedPathsRe().test(CONFIG.appliedFooterPath)).toBe(false)
+  })
+})
+
+describe('timetable-sync.yml: 失敗メールの判定と、止まったステップの表示', () => {
+  it('4 つのステップの outcome を env 経由で受け取る', () => {
+    const step = composeStep()
+    for (const [name, id] of [
+      ['SYNC_OUTCOME', 'sync'],
+      ['VALIDATE_OUTCOME', 'validate'],
+      ['DIFF_OUTCOME', 'diff'],
+      ['PUSH_OUTCOME', 'push'],
+    ]) {
+      expect(step, name).toMatch(new RegExp(`^\\s*${name}: \\$\\{\\{ steps\\.${id}\\.outcome \\}\\}\\s*$`, 'm'))
+      // その id のステップが実在する
+      expect(yml, id).toMatch(new RegExp(`^\\s*id: ${id}\\s*$`, 'm'))
+    }
+  })
+
+  it('失敗の判定は sync・validate・diff・push のすべてを見る', () => {
+    // Detect diff が失敗すると push は skipped になる。diff を見ないと失敗メールにならない
+    expect(composeStep()).toContain(
+      'if [ "$SYNC_OUTCOME" != "success" ] || [ "$VALIDATE_OUTCOME" = "failure" ] || [ "$DIFF_OUTCOME" = "failure" ] || [ "$PUSH_OUTCOME" = "failure" ]; then\n' +
+        '            failed=yes\n',
+    )
+  })
+
+  it('止まったステップの一覧は、失敗の分岐の中だけで出す', () => {
+    const step = composeStep()
+    const start = step.indexOf('if [ "$failed" = "yes" ]; then\n              echo\n')
+    expect(start).toBeGreaterThan(-1)
+    const block = step.slice(start, step.indexOf('\n            fi\n', start))
+    for (const name of ['SYNC_OUTCOME', 'VALIDATE_OUTCOME', 'DIFF_OUTCOME', 'PUSH_OUTCOME']) {
+      expect(block, name).toContain(`$(outcome_label "$${name}")`)
+    }
+    // 言い換えた語だけを出す。分岐の外に outcome_label の呼び出しは無い
+    expect(step.split('$(outcome_label ').length - 1).toBe(4)
   })
 })
 
