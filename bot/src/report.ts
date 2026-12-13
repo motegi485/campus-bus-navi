@@ -139,13 +139,24 @@ function linkText(value: string): string {
  * リンク先 URL。空白と括弧・山括弧を percent encode して、
  * `](` の閉じ位置を外部から動かせないようにする。
  *
+ * 引用符も encode する。HTML 化したときに href の属性値から外へ出られないようにするため
+ * （Showdown が href の中の引用符を逃がすかは確かめていないので、どちらでも安全な形にする。2026-12-13 の監査の F077）。
+ * URL の意味は percent encode しても変わらない。
+ *
  * ⚠️ `encodeURIComponent` は `!'()*-._~` を変換しない（RFC 3986 の unreserved mark）。
- *    括弧はここで明示的に置き換える必要がある。
+ *    括弧と `'` はここで明示的に置き換える必要がある。
  */
-const URL_ESCAPES: Record<string, string> = { '(': '%28', ')': '%29', '<': '%3C', '>': '%3E' }
+const URL_ESCAPES: Record<string, string> = {
+  '(': '%28',
+  ')': '%29',
+  '<': '%3C',
+  '>': '%3E',
+  '"': '%22',
+  "'": '%27',
+}
 
 function linkUrl(value: string): string {
-  return oneLine(value).replace(/[\s<>()]/g, (c) => URL_ESCAPES[c] ?? encodeURIComponent(c))
+  return oneLine(value).replace(/[\s<>()"']/g, (c) => URL_ESCAPES[c] ?? encodeURIComponent(c))
 }
 
 function countCell(plan: FilePlan): string {

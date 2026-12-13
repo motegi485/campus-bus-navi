@@ -83,6 +83,22 @@ describe('レポートのエスケープ（S3-BOT-08）', () => {
     expect(body).not.toContain('a.jpg?x=(evil)')
   })
 
+  // 2026-12-13 の監査の F077: HTML 化したときに href の属性値から外へ出られないようにする
+  it('画像 URL の引用符（" と \'）も percent encode する', () => {
+    const plan: FilePlan = {
+      op: 'create',
+      fileName: 'timetable_weekday.json',
+      kind: 'regular',
+      sourceUrl: `https://www.fukuyama-u.ac.jp/a.jpg?x="onmouseover=x'`,
+      timetable: timetable('timetable_weekday'),
+      counts: { station: 1, campus: 1 },
+    }
+    const body = report({ files: [plan] })
+    expect(body).toContain('https://www.fukuyama-u.ac.jp/a.jpg?x=%22onmouseover=x%27')
+    expect(body).not.toContain('"onmouseover')
+    expect(body).not.toContain("onmouseover=x'")
+  })
+
   it('テーブルのセルに入る値の `|` を逃がして列を割られないようにする', () => {
     const plan: FilePlan = {
       op: 'create',
