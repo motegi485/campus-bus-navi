@@ -11,7 +11,12 @@ export class ApiRateLimiter extends WorkerEntrypoint<ApiRateLimitEnv> {
     return decideApiRateLimit(this.env, ip, isMutation, countsTowardDaily)
   }
 
-  /** 旧 Pages・ロールバック互換（消さない）。ip・daily の超過はどちらも false */
+  /**
+   * 旧 Pages・ロールバック互換。ip・daily の超過はどちらも false。
+   * 撤去の条件: 本番の Pages が checkDetailed を呼ぶ版（functions/api/_middleware.ts の decide）で、
+   * それより古い Pages のデプロイへ戻す予定が無いこと。先に middleware の check へ戻る分岐を消し
+   * （その分岐の撤去条件を参照）、その Pages の反映を確かめてから、ここと checkApiRateLimit を消す。
+   */
   check(ip: string, isMutation: boolean): Promise<boolean> {
     return checkApiRateLimit(this.env, ip, isMutation)
   }

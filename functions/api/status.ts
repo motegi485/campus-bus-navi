@@ -28,7 +28,11 @@ interface Env {
   DB: D1Database
   /** 運用者の合言葉（Pages の secret）。値はリポジトリにも文書にも書かない */
   STATUS_TOKEN?: string
-  /** 配信 Worker の名前付き RPC。mutationUsage は新 Worker だけが持つ */
+  /**
+   * 配信 Worker の名前付き RPC。mutationUsage は新 Worker だけが持つので任意にしてある。
+   * 撤去の条件（必須にしてよい条件）は _middleware.ts の check へ戻る分岐と同じ
+   * （本番の Worker が新しい版で、古い Worker へ戻す予定が無いこと）
+   */
   API_RATE_LIMITER?: {
     mutationUsage?(): Promise<unknown>
   }

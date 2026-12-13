@@ -68,7 +68,11 @@ async function decide(
     // 不正な戻り値は check へ戻らず 503（新 Worker の不具合を旧経路で覆い隠さない）
     if (!threw) return parseDecision(raw)
   }
-  // 旧 Worker（checkDetailed が無い）または RPC 自体の失敗（符号を持たない例外）
+  // 旧 Worker（checkDetailed が無い）または RPC 自体の失敗（符号を持たない例外）。
+  // 撤去の条件: 本番の配信 Worker が checkDetailed を持つ版であることを
+  // `npx wrangler deployments list` / `versions view` で確かめ、それより古い Worker へ戻す予定が無いこと。
+  // 消した後は checkDetailed の失敗をすべて 503 にする（Env の check も外す）。この経路では
+  // 解除の 2 経路も日次上限に数えられ、日次の超過も「少し待って」の 429 になる
   const allowed = await limiter.check(ip, isMutation)
   if (allowed === true) return { verdict: 'allow', retryAfter: 0 }
   if (allowed === false) return { verdict: 'ip', retryAfter: 60 }
