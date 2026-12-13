@@ -384,6 +384,24 @@ describe('GITHUB_STEP_SUMMARY の外部由来文字列（I7）', () => {
     expect(lines.filter((l) => l.includes('偽見出し'))).toHaveLength(1)
   })
 
+  it('「要手動確認」は検証の失敗と warn の和で、メール本文と同じ項目が並ぶ', () => {
+    const validationFailures = ['便の順序が崩れています']
+    const warnings = [
+      { level: 'warn' as const, code: 'x', message: '掲示が読めません' },
+      { level: 'info' as const, code: 'y', message: '参考の知らせ' },
+    ]
+    const summary = buildStepSummary({ ...base, links: [], validationFailures, warnings })
+    expect(summary).toContain('- 要手動確認: 2 件')
+    expect(summary).toContain('- 便の順序が崩れています')
+    expect(summary).toContain('- 掲示が読めません')
+    expect(summary.join('\n')).not.toContain('参考の知らせ')
+
+    // メール本文の「要手動確認」の節と、同じ項目が同じ順で並ぶ
+    const mail = report({ validationFailures, warnings }).split('\n')
+    const start = mail.indexOf('## ⚠ 要手動確認')
+    expect(mail.slice(start + 1, start + 3)).toEqual(['- 便の順序が崩れています', '- 掲示が読めません'])
+  })
+
   it('年推定の掲示行（link.line）も逃がす', () => {
     const text = buildStepSummary({
       ...base,

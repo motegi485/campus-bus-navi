@@ -348,7 +348,7 @@ export function buildReport(input: ReportInput): string {
   // 警告文・検証エラーは掲載ページの行テキスト・URL・OCR のラベルを含む（外部由来）。
   // formatWarning はログ用に素のまま返すので、本文へ埋めるここでエスケープする
   lines.push('## ⚠ 要手動確認')
-  const manual = [...input.validationFailures, ...input.warnings.filter((w) => w.level === 'warn').map(formatWarning)]
+  const manual = manualItems(input.validationFailures, input.warnings)
   if (manual.length === 0) {
     lines.push('なし')
   } else {
@@ -443,6 +443,15 @@ export function formatWarning(warning: Warning): string {
   return warning.url ? `${message}（${oneLine(warning.url)}）` : message
 }
 
+/**
+ * 「要手動確認」に並べる項目（検証の失敗と、warn の警告）。
+ * メール本文と Step Summary で件数と中身が食い違わないよう、両方がこれを使う。
+ * 中身は外部由来の文字列を含むので、埋める側で escapeExternal を通す
+ */
+function manualItems(validationFailures: string[], warnings: Warning[]): string[] {
+  return [...validationFailures, ...warnings.filter((w) => w.level === 'warn').map(formatWarning)]
+}
+
 export interface StepSummaryInput {
   today: string
   dryRun: boolean
@@ -461,19 +470,18 @@ export interface StepSummaryInput {
  * index.ts は import した時点で main() を実行するため、テストできるようここに置く。
  */
 export function buildStepSummary(data: StepSummaryInput): string[] {
+  const manual = manualItems(data.validationFailures, data.warnings)
   const lines = [
     `## timetable-sync (${data.today})${data.dryRun ? ' — DRY RUN' : ''}`,
     '',
     `- 時刻表ファイル: ${data.files.length} 件`,
     `- overrides 差分: ${data.overrideChanges.length} 件`,
     `- 削除: ${data.deletions.length} 件`,
-    `- 要手動確認: ${data.validationFailures.length} 件`,
-    `- 警告: ${data.warnings.filter((w) => w.level === 'warn').length} 件`,
+    `- 要手動確認: ${manual.length} 件`,
   ]
-  const warns = data.warnings.filter((w) => w.level === 'warn')
-  if (warns.length > 0) {
-    lines.push('', '### ⚠ 警告')
-    for (const warning of warns) lines.push(`- ${escapeExternal(formatWarning(warning))}`)
+  if (manual.length > 0) {
+    lines.push('', '### ⚠ 要手動確認')
+    for (const item of manual) lines.push(`- ${escapeExternal(item)}`)
   }
   // FR-3: 年を推定した日付は必ず人の目に触れるところへ出す
   const guessed = data.links.filter((l) => l.yearGuessed)
