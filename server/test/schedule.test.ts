@@ -217,8 +217,9 @@ describe('departuresExistOn', () => {
 
 /**
  * 送信対象の抽出は SQL と TypeScript で分担している。
- *   SQL（server/src/index.ts）… 下端。`notify_at <= now` で絞り、`ORDER BY notify_at` で並べる
- *   selectDue               … 上端（`now < 発車時刻`）、当日性、便の実在、運休日・特別ダイヤ
+ *   SQL（server/src/index.ts）… 窓 `[notify_at, notify_at + lead)` と、索引の走査を絞る下限
+ *                               `notify_at > now − 最大リード分` で絞り、`ORDER BY notify_at` で並べる
+ *   selectDue               … 同じ窓、当日性、便の実在、運休日・特別ダイヤ（最終的な判断）
  * 片方だけを変えると、送るべき時刻がずれるか、上限に当たったときに飢餓が戻る。
  */
 describe('notify_at と selectDue の窓の境界が一致する', () => {
@@ -228,8 +229,9 @@ describe('notify_at と selectDue の窓の境界が一致する', () => {
     selectDue({ reminders: [target], timetable: weekday, timetableId: weekday.id, now }).due
 
   /**
-   * server/src/index.ts の WHERE 句と同じ式。
-   * ⚠️ 実際のクエリは vitest から実行できないので、SQL 側を変えたらここも直すこと。
+   * server/src/index.ts の WHERE 句の窓と同じ式（索引の走査を絞る下限 `notify_at > now − 最大リード分` は、
+   * この窓から必ず成り立つ条件なので写していない）。SQL 側を変えたらここも直すこと。
+   * 実際のクエリを実 SQLite で実行して selectDue と突き合わせるのは cronQuery.test.ts。
    */
   const matchesSql = (nowMs: number) => {
     const notifyAt = notifyAtEpochMs(TODAY, target.departure, target.leadMinutes)!

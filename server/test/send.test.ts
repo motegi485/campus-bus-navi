@@ -139,6 +139,26 @@ describe('sendPush', () => {
     expect(result).toEqual({ status: 'failed', code: 0, detail: 'network error' })
   })
 
+  // 修正前は signal が無く、応答しない push サービスで送信 DO の実行が終わらなかった
+  it('送信を 10 秒で打ち切る signal を fetch に渡す', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    const calls = stubFetch(new Response(null, { status: 201 }))
+    await sendPush({ endpoint: ENDPOINT, signer, nowSeconds: NOW })
+    expect(timeout).toHaveBeenCalledWith(10_000)
+    expect(calls[0].init.signal).toBe(timeout.mock.results[0].value)
+    timeout.mockRestore()
+  })
+
+  // 打ち切ったときの結果の分類（失効ではなく失敗）を明示する。上の 'network error' と同じ catch の経路で、
+  // signal を渡すかどうかには依存しない（signal を外しても落ちない）
+  it('打ち切り（TimeoutError）は例外にせず、購読を消さない失敗（code 0）にする', async () => {
+    stubFetch(() => {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+    })
+    const result = await sendPush({ endpoint: ENDPOINT, signer, nowSeconds: NOW })
+    expect(result).toEqual({ status: 'failed', code: 0, detail: 'The operation was aborted due to timeout' })
+  })
+
   it('TTL を指定できる', async () => {
     const calls = stubFetch(new Response(null, { status: 201 }))
     await sendPush({ endpoint: ENDPOINT, signer, nowSeconds: NOW, ttlSeconds: 90 })

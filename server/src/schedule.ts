@@ -33,7 +33,9 @@ export interface ReminderRow {
 /**
  * 選べるリード時間（サーバ側の検証に使う）。
  * 同じ一覧が、UI（src/hooks/useDepartureReminders.ts の LEAD_OPTIONS）と
- * 受信側の SW（public/push-sw.js の VALID_LEAD_MINUTES）にも別々に書いてある。変えるときは 3 か所を揃える
+ * 受信側の SW（public/push-sw.js の VALID_LEAD_MINUTES）にも別々に書いてある。変えるときは 3 か所を揃える。
+ * 最大値は配信 Worker の Cron の SQL の下限にも使う（server/src/index.ts）。最大値を増やすときは、
+ * 配信 Worker を Pages より先に（または同時に）deploy する
  */
 export const VALID_LEAD_MINUTES = [5, 10, 15, 20]
 

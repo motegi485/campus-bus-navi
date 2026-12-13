@@ -33,6 +33,12 @@ export type SendOutcome =
 const MAX_DETAIL_LENGTH = 200
 
 /**
+ * push 1 件の送信（エラー本文の読み取りまで）の上限。応答しない push サービスで
+ * 送信 DO の実行がいつまでも終わらないのを防ぐ。打ち切りはネットワーク層の失敗（code 0）になる
+ */
+const PUSH_TIMEOUT_MS = 10_000
+
+/**
  * 失効・設定の誤り・一時的な失敗を区別する。
  *
  * 404 / 410 は「その購読はもう存在しない」の意味で、RFC 8030 が定める終端状態。
@@ -56,9 +62,15 @@ export async function sendPush(params: {
   let response: Response
   try {
     // Workers は追従先が別ホストでも Authorization を転送するため、許可した宛先から出ない。
-    response = await fetch(endpoint, { method: 'POST', headers, redirect: 'manual' })
+    response = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
+    })
   } catch (e) {
-    // ネットワーク層の失敗（DNS・TLS・タイムアウト）。購読は消さない
+    // ネットワーク層の失敗（DNS・TLS・PUSH_TIMEOUT_MS での打ち切り）。購読は消さない。
+    // 打ち切った送信が実は受理されていた場合は、窓の中なら次の分にもう一度送り得る（少なくとも 1 回）
     return { status: 'failed', code: 0, detail: e instanceof Error ? e.message : String(e) }
   }
 

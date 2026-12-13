@@ -17,8 +17,9 @@ function environment() {
   }
 }
 
-function run(env: Env) {
-  return worker.scheduled({} as ScheduledController, env, {} as ExecutionContext)
+/** scheduledTime を省いたときは、Date.now() の値（多くはモック）を予定時刻とする（遅れの無い起動） */
+function run(env: Env, scheduledTime = Date.now()) {
+  return worker.scheduled({ scheduledTime } as ScheduledController, env, {} as ExecutionContext)
 }
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
@@ -91,8 +92,9 @@ describe('配信 Worker の既存入口を維持する', () => {
       await run(env.value)
       expect(warn).toHaveBeenCalledTimes(warnings)
       if (warnings > 0) expect(String(warn.mock.calls[0][0])).toContain('2000')
-      // SQL の LIMIT は従来どおり 2000 を bind する
-      expect(env.statement.bind).toHaveBeenCalledWith('2026-10-15', Date.parse('2026-10-15T17:01:00+09:00'), 2000)
+      // SQL の LIMIT は従来どおり 2000 を bind する（4 番目は索引の走査を絞る下限。下の F133 のテスト）
+      const nowMs = Date.parse('2026-10-15T17:01:00+09:00')
+      expect(env.statement.bind).toHaveBeenCalledWith('2026-10-15', nowMs, 2000, nowMs - 20 * 60_000)
       expect(env.SENDER.get).not.toHaveBeenCalled()
     })
   })
@@ -104,5 +106,96 @@ describe('配信 Worker の既存入口を維持する', () => {
     env.statement.all.mockRejectedValue(new Error('D1 unavailable'))
     await expect(run(env.value)).rejects.toThrow('D1 unavailable')
     expect(env.SENDER.get).not.toHaveBeenCalled()
+  })
+
+  /**
+   * 修正前は掃除を実時刻の分で判定していたので、00 分の回が 01 分にずれて起動すると、
+   * その時間の掃除が飛んでいた。判定は予定時刻（scheduledTime）で行う。
+   */
+  describe('毎時の掃除は Cron の予定時刻で決める', () => {
+    it('予定 17:00・実時刻 17:01 の回でも掃除する', async () => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-15T17:01:00+09:00'))
+      const env = environment()
+      await run(env.value, Date.parse('2026-10-15T17:00:00+09:00'))
+      expect(env.DB.prepare.mock.calls[0][0]).toContain('DELETE FROM reminders WHERE date_key < ?')
+      // 消す対象は実時刻の当日より前
+      expect(env.statement.bind.mock.calls[0]).toEqual(['2026-10-15'])
+      expect(env.statement.run).toHaveBeenCalledOnce()
+    })
+
+    it('予定 16:59 の回は、実時刻が 17:00 を過ぎていても掃除しない', async () => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-15T17:00:05+09:00'))
+      const env = environment()
+      await run(env.value, Date.parse('2026-10-15T16:59:00+09:00'))
+      expect(env.statement.run).not.toHaveBeenCalled()
+      expect(env.statement.all).toHaveBeenCalledOnce()
+    })
+  })
+
+  /**
+   * 修正前は下限が無く、索引がその日の 0 時からの未送信の行をすべて読んでいた。
+   * 送る行が変わらないことは cronQuery.test.ts が実 SQLite で確かめる。
+   */
+  it('対象の SELECT に、実時刻から最大リード分（20 分）前の下限を掛ける', async () => {
+    const nowMs = Date.parse('2026-10-15T17:01:30+09:00')
+    vi.spyOn(Date, 'now').mockReturnValue(nowMs)
+    const env = environment()
+    await run(env.value)
+    const sql = String(env.DB.prepare.mock.calls[0][0])
+    expect(sql).toContain('r.notify_at > ?4')
+    expect(sql).toContain('?2 < r.notify_at + r.lead_minutes * 60000')
+    expect(env.statement.bind).toHaveBeenCalledWith('2026-10-15', nowMs, 2000, nowMs - 20 * 60_000)
+  })
+
+  describe('静的 JSON の取得の打ち切り', () => {
+    const due = [{
+      id: 'r1', date_key: '2026-10-15', route: 'station_to_campus', departure: '17:10',
+      lead_minutes: 10, endpoint: 'https://fcm.googleapis.com/fcm/send/x',
+    }]
+
+    // 修正前は signal が無く、応答しない取得で Cron の実行が終わらなかった
+    it('10 秒で打ち切る signal を渡す', async () => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-15T17:01:00+09:00'))
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const timeout = vi.spyOn(AbortSignal, 'timeout')
+      const fetch = vi.fn(async () => new Response('{}', { status: 500 }))
+      vi.stubGlobal('fetch', fetch)
+      const env = environment()
+      env.statement.all.mockResolvedValue({ results: due } as never)
+      await expect(run(env.value)).rejects.toThrow('HTTP 500')
+      expect(timeout).toHaveBeenCalledWith(10_000)
+      expect(((fetch.mock.calls[0] as unknown[])[1] as RequestInit).signal).toBe(timeout.mock.results[0].value)
+    })
+
+    // 接続の段階の打ち切り（fetch 自体が reject）。既存の catch の経路で、signal の有無には依存しない
+    it('接続中の打ち切り（TimeoutError）は URL 付きの Cron の失敗にし、送信 DO を呼ばない', async () => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-15T17:01:00+09:00'))
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      vi.stubGlobal('fetch', vi.fn(async () => {
+        throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+      }))
+      const env = environment()
+      env.statement.all.mockResolvedValue({ results: due } as never)
+      await expect(run(env.value)).rejects.toThrow('calendar_rules.json を取得できませんでした')
+      expect(env.SENDER.get).not.toHaveBeenCalled()
+    })
+
+    // 修正前は本文の読み取り（response.json()）が try の外にあり、そこで打ち切られると
+    // URL の付かない生の TimeoutError が出て、どのファイルで止まったかがログで分からなかった
+    it('本文の読み取り中の打ち切り（TimeoutError）も URL 付きの Cron の失敗にし、送信 DO を呼ばない', async () => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-15T17:01:00+09:00'))
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      vi.stubGlobal('fetch', vi.fn(async () => {
+        const response = new Response('{}', { status: 200 })
+        vi.spyOn(response, 'json').mockRejectedValue(
+          new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+        )
+        return response
+      }))
+      const env = environment()
+      env.statement.all.mockResolvedValue({ results: due } as never)
+      await expect(run(env.value)).rejects.toThrow('calendar_rules.json を取得できませんでした')
+      expect(env.SENDER.get).not.toHaveBeenCalled()
+    })
   })
 })
