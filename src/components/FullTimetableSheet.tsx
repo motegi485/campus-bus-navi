@@ -361,7 +361,7 @@ export function FullTimetableSheet({
                   </button>
                 ) : (
                   <p className="text-[calc(11px*var(--font-scale))] text-center leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                    発車前の通知を使うには、メニューの「表示・通知オプション」で通知をオンにしてください。
+                    発車前の通知を使うには、メニューの「設定」で通知をオンにしてください。
                   </p>
                 )}
               </div>

@@ -6,7 +6,7 @@ import type { WeekDay } from '../hooks/useWeekTimetables'
 import { setInert, useOverlayA11y } from '../hooks/useOverlayA11y'
 import { usePressable } from '../hooks/usePressable'
 import { tapFeedback } from '../utils/haptics'
-import { DayBadge } from './DayBadge'
+import { DayBadge, diagramTypeLabel } from './DayBadge'
 import { RouteSwitch } from './RouteSwitch'
 import { TimetableGrid } from './TimetableGrid'
 import { EndOfServiceCard } from './EndOfServiceCard'
@@ -113,7 +113,8 @@ function WeekRow({
       type="button"
       onClick={() => { tapFeedback(8); onSelect() }}
       {...pressHandlers}
-      aria-label={`${day.date.month() + 1}月${day.date.date()}日（${DAYS_JA[weekday]}）${isToday ? ' 今日' : ''} ${rightLabel}`}
+      // aria-label は本文（DayBadge のラベルを含む）を上書きするので、種別も入れる（写しは作らない）
+      aria-label={`${day.date.month() + 1}月${day.date.date()}日（${DAYS_JA[weekday]}）${isToday ? ' 今日' : ''} ${diagramTypeLabel(day.diagramType)} ${rightLabel}`}
       style={{
         width: '100%',
         textAlign: 'left',

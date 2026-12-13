@@ -23,7 +23,8 @@ export function useSheetDragToClose(
   open: boolean,
   onClose: () => void,
 ): void {
-  // 呼び出し側の onClose は毎レンダー作り直される（App は時計で毎秒再描画する）。
+  // 呼び出し側の onClose は毎レンダー作り直される（App は毎分の時計（useJSTClock）や
+  // 他の状態の変化で再描画する）。
   // 依存に入れるとドラッグ中にリスナーが張り直されて状態が飛ぶため、ref で最新を持つ。
   const closeRef = useRef(onClose)
   useEffect(() => {

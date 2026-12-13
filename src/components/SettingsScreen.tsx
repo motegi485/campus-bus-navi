@@ -29,7 +29,7 @@ interface Props {
     enable: () => void
     disable: () => void
   }
-  /** 更新バナー（UpdateBanner）が実際に表示されているか。バージョン行の文言と矛盾させないため */
+  /** 待機中の新しい Service Worker（アプリ本体の更新）があるか。無いときに「最新」とは言わない */
   updateAvailable: boolean
 }
 
@@ -61,7 +61,7 @@ function NavBar({ title, onBack, backLabel = '戻る', covered = false }: { titl
 
 /**
  * 設定行のアイコンタイル（34×34 / 角丸 10）。
- * アイコンは 19px。ドロワー（タイル 36 / アイコン 20）と同じ比率に揃えてある。
+ * アイコンは 19px。
  * 色は CSS 変数から引き、テーマ切替に自動追従する。
  */
 function IconTile({ icon: Icon, tone }: { icon: AppIcon; tone: IconTone }) {
@@ -230,9 +230,13 @@ export function SettingsScreen({
             <IconTile icon={IconInfo} tone="indigo" />
             <div style={{ flex: 1 }}>
               <div style={{ fontSize: fs(15), fontWeight: 600, color: 'var(--text-primary)' }}>バージョン</div>
-              <div style={{ fontSize: fs(12), color: updateAvailable ? 'var(--icon-amber-fg)' : 'var(--text-muted)', marginTop: 2 }}>
-                {updateAvailable ? '新しいバージョンがあります' : '最新の状態です'}
-              </div>
+              {/* 更新が待っていないことは「最新である」ことを意味しない（確かめていない）ので、
+                  そのときは補足の行を出さない */}
+              {updateAvailable && (
+                <div style={{ fontSize: fs(12), color: 'var(--icon-amber-fg)', marginTop: 2 }}>
+                  新しいバージョンがあります
+                </div>
+              )}
             </div>
             <span style={{ fontSize: fs(14), color: 'var(--text-muted)', fontWeight: 500 }}>{__APP_VERSION__}</span>
           </div>

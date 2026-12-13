@@ -2,7 +2,7 @@
 // 既存の TypeScript と React JSX を使い、通信・DOM・hook の時系列を局所的に制御する。
 // 実ブラウザの描画・Service Worker・IndexedDB の検証は別途必要。
 import assert from 'node:assert/strict'
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync, existsSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -126,6 +126,10 @@ const deferred = () => {
   return { promise, resolve, reject }
 }
 const response = (body, date) => ({ ok: true, json: async () => body, headers: { get: () => date ?? null } })
+/** 手動更新（本文を読む前に複製する経路）用。clone() を持つ応答 */
+const cloneable = (body, date) => ({ ...response(body, date), clone: () => cloneable(body, date) })
+/** 全曜日が平日ダイヤのカレンダー */
+const weekdayRules = () => ({ default_rules: Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map(day => [day, 'timetable_weekday'])), overrides: {} })
 const marker = name => Object.defineProperty(() => null, 'name', { value: name })
 const components = Object.fromEntries(['FullTimetableSheet', 'TimetableGrid', 'RouteToggle', 'DayBadge', 'Spinner', 'RouteSwitch', 'EndOfServiceCard', 'SpecialScheduleCard', 'StatusIcon', 'RetryButton', 'BellIcon'].map(name => [name, marker(name)]))
 const componentMocks = {
@@ -140,6 +144,8 @@ const componentMocks = {
   '../utils/fontScale': { fs: value => value },
   './StatusParts': components,
   ...Object.fromEntries(Object.entries(components).map(([name, component]) => [`./${name}`, { [name]: component }])),
+  // 種別のラベルは DayBadge が持つ。読み上げに入ったかを見分けられる値を返す
+  './DayBadge': { DayBadge: components.DayBadge, diagramTypeLabel: type => `label:${type}` },
 }
 function walk(node, accept) {
   if (Array.isArray(node)) return node.flatMap(child => walk(child, accept))
@@ -436,6 +442,8 @@ test('時刻表フックの日付跨ぎ: 取得が終わる前でも、前日に
     timetable_weekday: fixtureTimetable('timetable_weekday', ['08:10', '08:20'], ['08:35']),
     timetable_holiday: fixtureTimetable('timetable_holiday', ['09:00'], ['09:30']),
   }
+  // 返らない取得のタイムアウト（fetchData の 15 秒のタイマー）がプロセスの終了を待たせないよう、タイマーを偽物にする
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let hang = false
   globals(t, {
     localStorage: storage(), navigator: { onLine: true },
@@ -472,6 +480,117 @@ test('時刻表フックの日付跨ぎ: 取得が終わる前でも、前日に
   assert.equal(skipped.stale, true)
 })
 
+// データ JSON の取得の共通部分（src/utils/fetchData.ts。2026-12-13 の監査 F036・F164・F009）
+test('取得: JSON として読めない応答は読める文のエラーにし、手動更新でも素の URL のキャッシュへ書き戻さない', async t => {
+  const puts = []
+  let broken = false
+  // 欠けた /data/*.json に SPA のフォールバックで index.html が 200 で返った場合
+  const html = () => ({ ok: true, json: async () => { throw new SyntaxError("Unexpected token '<'") }, headers: { get: () => null }, clone: html })
+  globals(t, {
+    localStorage: storage(), navigator: { onLine: true },
+    caches: { open: async () => ({ put: async key => { puts.push(key) }, delete: async () => true }) },
+    fetch: async url => broken ? html() : cloneable(url.includes('calendar_rules') ? weekdayRules() : structuredClone(timetable)),
+  })
+  const runner = createRunner(), { useTimetable } = loader(runner)('src/hooks/useTimetable.ts')
+  runner.flush(() => useTimetable(dayjs('2026-10-15T07:00'))); await tick()
+  // 読めた応答は、これまでどおり素の URL へ書き戻す
+  assert.equal(await runner.flush().refresh(), true); await tick()
+  assert.deepEqual(puts.sort(), ['/data/calendar_rules.json', '/data/timetables/timetable_weekday.json'])
+  puts.length = 0
+  broken = true
+  assert.equal(await runner.flush().refresh(), false); await tick()
+  const value = runner.flush()
+  assert.equal(value.error, '/data/calendar_rules.json を読み取れませんでした（JSON ではない応答）')
+  assert.deepEqual(puts, [], '読めなかった応答はキャッシュへ書き込まない')
+  assert.equal(value.timetable.id, 'timetable_weekday', '前回取得した時刻表は残す')
+})
+
+test('取得: 15 秒応答しない取得はタイムアウトのエラーにし、読み込み中のままにしない', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  globals(t, {
+    localStorage: storage(), navigator: { onLine: true },
+    // signal で中断されるまで応答しない
+    fetch: (url, init) => new Promise((_, reject) => {
+      init.signal.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')))
+    }),
+  })
+  const runner = createRunner(), { useTimetable } = loader(runner)('src/hooks/useTimetable.ts')
+  runner.flush(() => useTimetable(dayjs('2026-10-15T07:00'))); await tick()
+  t.mock.timers.tick(14_999); await tick()
+  assert.equal(runner.flush().loading, true)
+  t.mock.timers.tick(1); await tick(); await tick()
+  const value = runner.flush()
+  assert.equal(value.loading, false)
+  assert.equal(value.error, '/data/calendar_rules.json の取得がタイムアウトしました')
+})
+
+test('取得: 応答は来ても本文の読み取りが 15 秒終わらなければ、JSON ではない応答ではなくタイムアウトのエラーにする', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  globals(t, {
+    localStorage: storage(), navigator: { onLine: true },
+    // ヘッダーまでは返るが、本文は signal で中断されるまで読み終わらない
+    fetch: async (url, init) => ({
+      ok: true, headers: { get: () => null },
+      json: () => new Promise((_, reject) => {
+        init.signal.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')))
+      }),
+    }),
+  })
+  const runner = createRunner(), { useTimetable } = loader(runner)('src/hooks/useTimetable.ts')
+  runner.flush(() => useTimetable(dayjs('2026-10-15T07:00'))); await tick()
+  t.mock.timers.tick(14_999); await tick()
+  assert.equal(runner.flush().loading, true)
+  t.mock.timers.tick(1); await tick(); await tick()
+  const value = runner.flush()
+  assert.equal(value.loading, false)
+  assert.equal(value.error, '/data/calendar_rules.json の取得がタイムアウトしました')
+})
+
+test('お知らせ: news.json が配列でなければ、画面を落とさず取得の失敗として扱う', async t => {
+  globals(t, { localStorage: storage(), fetch: async () => response({}) })
+  const runner = createRunner(), { useNews } = loader(runner)('src/hooks/useNews.ts')
+  runner.flush(useNews); await tick()
+  const value = runner.flush()
+  assert.deepEqual(value.news, [])
+  assert.equal(value.error, '/data/news.json の形式が正しくありません')
+  assert.equal(value.loading, false)
+})
+
+/** 最初の取得だけは自動で返し、そのあとの取得は calls に積んで手で返す */
+function manualTimetableFetch(t) {
+  const calls = []
+  const state = { auto: true, calls }
+  globals(t, {
+    localStorage: storage(), navigator: { onLine: true },
+    fetch: url => {
+      if (state.auto) return Promise.resolve(response(url.includes('calendar_rules') ? weekdayRules() : structuredClone(timetable)))
+      const pending = deferred(); calls.push({ url, ...pending }); return pending.promise
+    },
+  })
+  return state
+}
+
+test('時刻表フック: 再取得のあいだも前回の失敗を消さず、取得に成功したときに消す', async t => {
+  const fetches = manualTimetableFetch(t)
+  const runner = createRunner(), { useTimetable } = loader(runner)('src/hooks/useTimetable.ts')
+  runner.flush(() => useTimetable(dayjs('2026-10-15T07:00'))); await tick()
+  fetches.auto = false
+  const failed = runner.flush().refresh()
+  fetches.calls[0].reject(new Error('offline'))
+  assert.equal(await failed, false); await tick()
+  assert.equal(runner.flush().error, 'offline')
+  const retried = runner.flush().refresh()
+  let value = runner.flush()
+  assert.equal(value.refetching, true)
+  assert.equal(value.error, 'offline', '再取得のあいだも失敗の帯を出したままにする')
+  fetches.calls[1].resolve(cloneable(weekdayRules())); await tick()
+  fetches.calls[2].resolve(cloneable(structuredClone(timetable)))
+  assert.equal(await retried, true); await tick()
+  value = runner.flush()
+  assert.equal(value.error, null)
+  assert.equal(value.refetching, false)
+})
+
 test('週間カレンダーの再取得失敗はloading行を残さず、再試行できる', async t => {
   const runner = createRunner(), calls = []
   globals(t, { fetch: () => { const pending = deferred(); calls.push(pending); return pending.promise } })
@@ -500,15 +619,16 @@ function appHarness(t) {
   const runner = createRunner(), state = {
     now: dayjs('2026-10-15T07:00'), stale: false, refresh: async () => true,
     weekReloads: 0, newsReloads: 0, rejectRelated: false, pendingRelated: null,
+    timetable, loading: false, error: null, needRefresh: false, toasts: [],
   }
   globals(t, { window: { matchMedia: () => ({ matches: false }), setTimeout, clearTimeout } })
   const componentNames = ['StatusCard', 'StatusBand', 'RouteToggle', 'NextBusCard', 'UpcomingList', 'FullTimetableSheet', 'BellIcon', 'EndOfServiceCard', 'SpecialScheduleCard', 'BottomTabBar', 'Sidebar', 'MapTab', 'MenuTab', 'NewsScreen', 'WeeklyScreen', 'SettingsScreen', 'HelpScreen', 'UpdateBanner']
   const mocks = {
     '@phosphor-icons/react': componentMocks['@phosphor-icons/react'],
-    'virtual:pwa-register/react': { useRegisterSW: () => ({ needRefresh: [false], updateServiceWorker() {} }) },
+    'virtual:pwa-register/react': { useRegisterSW: () => ({ needRefresh: [state.needRefresh], updateServiceWorker() {} }) },
     './hooks/useSettings': { useSettings: () => ({ settings: { defaultRoute: 'campus_to_station', fontSize: 'medium', theme: 'light' } }) },
     './hooks/useJSTClock': { useJSTClock: () => state.now },
-    './hooks/useTimetable': { useTimetable: () => ({ timetable, tomorrowTimetable: null, loading: false, refetching: false, error: null, stale: state.stale, fetchedAt: Date.now(), refresh: () => state.refresh() }) },
+    './hooks/useTimetable': { useTimetable: () => ({ timetable: state.timetable, tomorrowTimetable: null, loading: state.loading, refetching: false, error: state.error, stale: state.stale, fetchedAt: Date.now(), refresh: () => state.refresh() }) },
     './hooks/useOnlineStatus': { useOnlineStatus: () => true },
     './hooks/usePushSubscription': { usePushSubscription: () => ({ status: 'idle', endpoint: null }) },
     './hooks/useDepartureReminders': { useDepartureReminders: () => ({ marked: new Set(), loadState: 'idle' }) },
@@ -518,8 +638,8 @@ function appHarness(t) {
     './hooks/useOverlayA11y': { setInert() {} },
     './hooks/usePressable': { usePressable: () => ({ pressHandlers: {} }) },
     './components/StatusParts': components,
-    './components/Toast': { Toast: marker('Toast'), useToast: () => ({ toast: {}, showToast() {} }) },
-    './components/DayBadge': { DayBadge: components.DayBadge, resolveDiagramType: () => 'weekday' },
+    './components/Toast': { Toast: marker('Toast'), useToast: () => ({ toast: {}, showToast: message => { state.toasts.push(message) } }) },
+    './components/DayBadge': { DayBadge: components.DayBadge, resolveDiagramType: () => 'weekday', diagramTypeLabel: type => `label:${type}` },
     './components/MobilePwaGuide': { MobilePwaGuide: marker('MobilePwaGuide'), shouldShowMobilePwaGuide: () => false },
     ...Object.fromEntries(componentNames.map(name => [`./components/${name}`, { [name]: components[name] ?? marker(name) }])),
   }
@@ -577,6 +697,58 @@ test('二次取得が応答しなくても主時刻表の更新後はボタン�
   assert.equal(refreshButton(tree).props.disabled, false)
 })
 
+test('更新の成功は「取得しました」と言い、「最新」とは言わない。設定のバージョン行は待機中の更新を見る', async t => {
+  const { runner, App, state } = appHarness(t)
+  state.needRefresh = true
+  const tree = runner.renderOnce(App)
+  // 起動から 5 秒以内はバナーではなく自動適用になるが、設定には待機中の更新として渡す
+  assert.equal(walk(tree, n => n.type.name === 'SettingsScreen')[0].props.updateAvailable, true)
+  walk(tree, n => n.type === 'button' && n.props['aria-label'] === '時刻データを更新')[0].props.onClick()
+  await tick()
+  assert.equal(state.toasts.at(-1), '✓ 時刻データを取得しました')
+})
+
+test('ホームの日付ピルの読み上げに、ダイヤ種別（DayBadge のラベル）が入る', t => {
+  const { runner, App } = appHarness(t)
+  const pill = walk(runner.renderOnce(App), n => n.type === 'button' && String(n.props['aria-label']).includes('週間ダイヤを開く'))[0]
+  assert.equal(pill.props['aria-label'], '10月15日（木）label:weekday・週間ダイヤを開く')
+})
+
+test('マップタブ: 座標が届くまではバスタブと同じ読み込み中・取得失敗の表示を出し、stale のときは地図を出す', t => {
+  const named = (tree, name) => walk(tree, n => n.type?.name === name)
+  for (const [change, expected] of [
+    [{ loading: true, timetable: null }, 'Spinner'],
+    [{ error: 'offline', timetable: null }, 'StatusCard'],
+    [{ stale: true }, 'MapTab'],
+  ]) {
+    const { runner, App, state } = appHarness(t)
+    Object.assign(state, change)
+    named(runner.renderOnce(App), 'BottomTabBar')[0].props.onChange('map')
+    const tree = runner.renderOnce()
+    for (const name of ['Spinner', 'StatusCard', 'MapTab']) {
+      assert.equal(named(tree, name).length, name === expected ? 1 : 0, `${JSON.stringify(change)} で ${name}`)
+    }
+  }
+})
+
+test('アプリの初期化: 1 段が失敗しても残りの段を行い、最後に必ず再読み込みする', async t => {
+  const { runner, App } = appHarness(t)
+  const done = []
+  let reloaded = 0
+  const errors = t.mock.method(console, 'error', () => {})
+  globals(t, {
+    window: { ...globalThis.window, confirm: () => true, location: { reload: () => { reloaded++ } }, caches: {} },
+    navigator: { serviceWorker: { getRegistrations: async () => { throw new Error('denied') } } },
+    localStorage: { clear: () => { done.push('localStorage') } },
+    caches: { keys: async () => ['timetable-data'], delete: async key => { done.push(`caches:${key}`); return true } },
+  })
+  walk(runner.renderOnce(App), n => n.type?.name === 'BottomTabBar')[0].props.onChange('menu')
+  await walk(runner.renderOnce(), n => n.type?.name === 'MenuTab')[0].props.onInitApp()
+  assert.deepEqual(done, ['localStorage', 'caches:timetable-data'], 'SW の登録解除に失敗しても、後ろの 2 段を行う')
+  assert.equal(reloaded, 1)
+  assert.equal(errors.mock.callCount(), 1)
+})
+
 test('お知らせ詳細をEscapeで閉じても元の行へフォーカスを戻す', async t => {
   const runner = createRunner()
   let escape, restored = 0
@@ -592,6 +764,74 @@ test('お知らせ詳細をEscapeで閉じても元の行へフォーカスを�
   runner.flush(); escape(); runner.flush()
   await new Promise(resolve => setTimeout(resolve, 5))
   assert.equal(restored, 1)
+})
+
+test('お知らせが 0 件のときは空の表示を出し、読み込み中・取得失敗・お知らせがあるときは出さない', () => {
+  const runner = createRunner()
+  const { NewsScreen } = loader(runner, componentMocks)('src/components/NewsScreen.tsx')
+  const base = { open: true, onClose() {}, news: [], loading: false, error: null, readIds: new Set(), markAsRead() {}, reload: async () => {} }
+  const showsEmpty = props => text(runner.flush(NewsScreen, { ...base, ...props })).includes('お知らせはありません')
+  assert.equal(showsEmpty({}), true)
+  assert.equal(showsEmpty({ loading: true }), false)
+  assert.equal(showsEmpty({ error: '/data/news.json の取得に失敗しました (500)' }), false)
+  assert.equal(showsEmpty({ news: [{ id: 1, title: 'お知らせ', tag: 'info', tagLabel: 'お知らせ', unread: false }] }), false)
+})
+
+test('週間ダイヤの各行の読み上げに、ダイヤ種別（DayBadge のラベル）が入る', () => {
+  const runner = createRunner()
+  const load = loader(runner, componentMocks, { 'src/components/WeeklyScreen.tsx': '\nexports.WeekRow = WeekRow' })
+  const { WeekRow } = load('src/components/WeeklyScreen.tsx')
+  const tree = runner.flush(WeekRow, {
+    day: { date: dayjs('2026-10-15'), dateKey: '2026-10-15', timetableId: 'timetable_weekday', diagramType: 'weekday', status: 'ok', timetable },
+    route: 'campus_to_station', isToday: true, onSelect() {},
+  })
+  assert.equal(walk(tree, n => n.type === 'button')[0].props['aria-label'], '10月15日（木） 今日 label:weekday 2本')
+})
+
+test('エラー画面に、時刻表を取得できないときのカードと同じ 2 つのリンク（同じ URL・文言）を出す', () => {
+  const links = tree => walk(tree, n => n.type === 'a').map(n => ({ href: n.props.href, text: text(n), target: n.props.target, rel: n.props.rel }))
+  const runner = createRunner()
+  // テストの react は hook だけを持つので、クラスの基底を足す
+  runner.hooks.Component = class { constructor(props) { this.props = props } }
+  const load = loader(runner, componentMocks)
+  const { ErrorBoundary } = load('src/components/ErrorBoundary.tsx')
+  const { StatusCard } = load('src/components/StatusCard.tsx')
+  const card = runner.flush(StatusCard, { status: 'no-data', isOnline: true, fetchedAt: null, now: dayjs('2026-10-15T07:00'), refreshing: false, onRetry() {}, errorMessage: null })
+  const expected = links(card)
+  assert.equal(expected.length, 2)
+  const boundary = new ErrorBoundary({ children: null })
+  boundary.state = ErrorBoundary.getDerivedStateFromError()
+  assert.deepEqual(links(boundary.render()), expected)
+})
+
+test('時計: 分の境界（00 秒 000）で更新し、発火のたびに次の境界へ合わせ直す', t => {
+  // 2026-10-15 12:00:30.500 JST
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.UTC(2026, 9, 15, 3, 0, 30, 500) })
+  globals(t, { document: { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} } })
+  const runner = createRunner(), { useJSTClock } = loader(runner)('src/hooks/useJSTClock.ts')
+  assert.equal(runner.flush(useJSTClock).format('HH:mm:ss.SSS'), '12:00:30.500')
+  t.mock.timers.tick(29_499)
+  assert.equal(runner.flush().format('HH:mm'), '12:00')
+  t.mock.timers.tick(1)
+  assert.equal(runner.flush().format('HH:mm:ss.SSS'), '12:01:00.000')
+  t.mock.timers.tick(60_000)
+  assert.equal(runner.flush().format('HH:mm:ss.SSS'), '12:02:00.000')
+  runner.unmount()
+})
+
+test('案内文: 存在しない項目名を指さず、確かめていない「最新」を言わない', () => {
+  const srcDir = path.join(root, 'src')
+  const files = readdirSync(srcDir, { recursive: true }).filter(file => /\.(tsx?|css)$/.test(file))
+  const containing = phrase => files.filter(file => readFileSync(path.join(srcDir, file), 'utf8').includes(phrase)).map(file => file.replaceAll('\\', '/'))
+  // 「表示・通知オプション」はメニューの「設定」の副題で、項目名ではない
+  assert.deepEqual(containing('表示・通知オプション'), ['components/MenuTab.tsx'])
+  for (const phrase of ['最新の状態です', '最新の時刻データ', '更新データがあります']) assert.deepEqual(containing(phrase), [], phrase)
+})
+
+test('ヘルプの「オフラインで参照できる」日数が、Service Worker のデータキャッシュの保持期間と一致する', () => {
+  const found = readFileSync(path.join(root, 'vite.config.ts'), 'utf8').match(/maxAgeSeconds: 60 \* 60 \* 24 \* (\d+)/)
+  assert.ok(found, 'vite.config.ts から timetable-data の保持日数を取り出せる')
+  assert.match(readFileSync(path.join(root, 'src/components/HelpScreen.tsx'), 'utf8'), new RegExp(`おおむね ${found[1]} 日のあいだ、オフラインでも参照できます`))
 })
 
 // Cloudflare Pages は、同じヘッダーを複数のルールが付けるとカンマで連結する（ルールの具体性では選ばない）。

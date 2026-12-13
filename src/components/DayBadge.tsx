@@ -46,6 +46,14 @@ const BADGE_MAP: Record<DiagramType, { label: string; rgb: string; color: string
   special:          { label: '特別ダイヤ',            rgb: '136,75,203',  color: '#fff' },
 }
 
+/**
+ * 種別のラベル（バッジに出す文言そのもの）。aria-label で本文を上書きする呼び出し側が、
+ * 読み上げにも種別を入れるために使う。ラベルの定義は BADGE_MAP の 1 か所のまま
+ */
+export function diagramTypeLabel(type: DiagramType): string {
+  return BADGE_MAP[type].label
+}
+
 export function DayBadge({ type }: Props) {
   const { label, rgb, color } = BADGE_MAP[type]
   return (

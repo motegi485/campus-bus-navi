@@ -13,8 +13,8 @@ import { isIOS, isStandalone } from './utils/platform'
            <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, shrink-to-fit=no" />
   このファイル側では --app-height(実高さ) の同期、ビューポートの再評価（recoverShortViewport）、
   待機中の Service Worker の適用を担当する。
-  （旧 bp-active 判定は、3タブ構成への改修で PC/横向きも常にモバイル幅相当の
-  レイアウトへ統一したため廃止した。）
+  （旧 bp-active 判定は廃止した。PC レイアウトは index.css の @media (min-width: 1024px) と
+  useIsDesktop（PC_BREAKPOINT_PX、constants/layout.ts）が担う。）
 */
 
 // 実ビューポート高さ(px)を CSS 変数 --app-height に反映する。

@@ -1,5 +1,16 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { fs } from '../utils/fontScale'
+import { SCHOOL_BUS_INFO_URL, FEEDBACK_URL } from '../constants/links'
+
+/** StatusCard のリンクと同じ見た目（12px・semibold・下線の代わりの下境界） */
+const linkStyle = {
+  fontSize: fs(12),
+  fontWeight: 600,
+  color: 'var(--chip-text)',
+  textDecoration: 'none',
+  borderBottom: '1px solid var(--chip-border)',
+  paddingBottom: 1,
+} as const
 
 interface Props {
   children: ReactNode
@@ -56,6 +67,17 @@ export class ErrorBoundary extends Component<Props, State> {
         >
           再読み込み
         </button>
+        {/* 再読み込みで直らないときの行き先。StatusCard（no-data）と同じ定数・同じ文言・
+            同じ色のトークンにする（--chip-text は --bg-page の上でも AA を満たす）。
+            初期化のボタンは置かない（処理は App の中にあり、落ちた App からは呼べない） */}
+        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', columnGap: 18, rowGap: 6, marginTop: 20 }}>
+          <a href={SCHOOL_BUS_INFO_URL} target="_blank" rel="noopener noreferrer" style={linkStyle}>
+            大学ホームページ ↗
+          </a>
+          <a href={FEEDBACK_URL} target="_blank" rel="noopener noreferrer" style={linkStyle}>
+            不具合を報告 ↗
+          </a>
+        </div>
       </div>
     )
   }

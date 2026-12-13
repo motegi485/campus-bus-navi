@@ -16,8 +16,9 @@ const OPTIONS: { key: RouteKey; label: string }[] = [
 /**
  * ページ面（--bg-page）に置く小型のルート切替スイッチ。
  *
- * ヘッダーの RouteToggle は使えない。あちらの .frost-surface は「半透明の白ガラスで
- * ヘッダーのグラデが透ける」ことが前提の面で、ページ面の上では地の色が抜けてしまう。
+ * ホームなどの RouteToggle とは別のコンポーネント。RouteToggle は --pill-track-bg の
+ * トラックに共有ノブ（gap 4・padding 5）を置く形で、こちらは溝と落ち影で「動かせる部品」に
+ * 見せる独自の表現と幾何を持つ（design-decisions.md の RouteSwitch・RouteToggle の項）。
  *
  * 「押せる部品」に見えることを最優先にしてある。ノブはルート色の縦グラデ
  * （--route-badge-grad、ヘッダーと同じ立体感）で塗り、選択中ラベルを白文字にする。
@@ -28,8 +29,9 @@ const OPTIONS: { key: RouteKey; label: string }[] = [
  * ここには書かない。
  * 左の入替アイコンは何のスイッチかを示す静的な手掛かり（装飾なので aria-hidden）。
  *
- * 幾何は RouteToggle と同じ契約: トラックの padding・gap なしの 2 分割・
- * ノブ幅 calc(50% - 3px) が対になっている。gap を足すとノブ位置が崩れる。
+ * 幾何はこのコンポーネント独自の契約: トラックの padding 3px・gap なしの 2 分割・
+ * ノブ幅 calc(50% - 3px) が対になっている。gap を足すとノブ位置が崩れる
+ * （RouteToggle は gap 4・padding 5・ノブ幅 calc(50% - 7px) で、別の幾何）。
  *
  * 文字色は AA を満たす組み合わせだけを使う。選択中の白文字はグラデの最も明るい上端でも
  * 大学発 4.54:1 / 松永発 5.72:1（index.css の実測）。未選択に --text-secondary を

@@ -49,7 +49,8 @@ export function UpdateBanner({ onUpdate, onDismiss }: UpdateBannerProps) {
         maxWidth: 'calc(100vw - 32px)',
       }}
     >
-      <span>更新データがあります</span>
+      {/* アプリ本体の更新。時刻表データの更新（アプリ本体の更新を待たずに届く）と取り違えない文言にする */}
+      <span>新しいバージョンがあります</span>
       <button
         onClick={() => { tapFeedback(8); onDismiss() }}
         {...dismissPress.pressHandlers}

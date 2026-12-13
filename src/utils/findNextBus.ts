@@ -94,14 +94,7 @@ export function formatWaitLabel(minutesUntil: number): string {
   return `あと${minutesUntil}分`
 }
 
-/**
- * 次のバスカードの円形ゲージ中央に出す 2 行表示の分割。
- * formatWaitLabel / formatDiffLabel と同じ分岐（60 分未満は分、それ以上は時間＋分）で
- * 語を揃え、「あと1時間30分」の横に「90分後」が並ぶ矛盾を避ける。
- *   - 60 分未満:           { primary: '5',  unit: '分後' }
- *   - ちょうど N 時間:     { primary: '2',  unit: '時間後' }
- *   - 端数あり:            { primary: '1', primaryUnit: '時間', unit: '30分後' }
- */
+/** 次のバスカードの円形ゲージ中央に出す 2 行表示（formatGaugeCenter の戻り値） */
 export interface GaugeCenterLabel {
   /** 上段の数字 */
   primary: string
@@ -111,6 +104,14 @@ export interface GaugeCenterLabel {
   unit: string
 }
 
+/**
+ * 次のバスカードの円形ゲージ中央に出す 2 行表示の分割。
+ * formatWaitLabel / formatDiffLabel と同じ分岐（60 分未満は分、それ以上は時間＋分）で
+ * 語を揃え、「あと1時間30分」の横に「90分後」が並ぶ矛盾を避ける。
+ *   - 60 分未満:           { primary: '5',  unit: '分後' }
+ *   - ちょうど N 時間:     { primary: '2',  unit: '時間後' }
+ *   - 端数あり:            { primary: '1', primaryUnit: '時間', unit: '30分後' }
+ */
 export function formatGaugeCenter(minutesUntil: number): GaugeCenterLabel {
   if (minutesUntil >= 60) {
     const h = Math.floor(minutesUntil / 60)

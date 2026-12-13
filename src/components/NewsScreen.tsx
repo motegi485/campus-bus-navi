@@ -224,6 +224,10 @@ export function NewsScreen({ open, onClose, news, loading, error, readIds, markA
             </div>
           </div>
         )}
+        {/* 取得に成功して 0 件のとき。白い画面のままにしない（書式は読み込み中の行と同じ） */}
+        {!loading && !error && news.length === 0 && (
+          <p style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: fs(13), padding: '32px 0' }}>お知らせはありません</p>
+        )}
         {!loading && news.map(item => (
           <NewsListItem
             key={item.id}

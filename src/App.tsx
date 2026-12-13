@@ -37,7 +37,7 @@ import { SettingsScreen } from './components/SettingsScreen'
 import { HelpScreen } from './components/HelpScreen'
 import { Toast, useToast } from './components/Toast'
 import { UpdateBanner } from './components/UpdateBanner'
-import { DayBadge, resolveDiagramType } from './components/DayBadge'
+import { DayBadge, diagramTypeLabel, resolveDiagramType } from './components/DayBadge'
 import { MobilePwaGuide, shouldShowMobilePwaGuide } from './components/MobilePwaGuide'
 
 const DAYS_JA = ['日', '月', '火', '水', '木', '金', '土']
@@ -124,9 +124,9 @@ export default function App() {
   const spinStopTimerRef = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(spinStopTimerRef.current), [])
 
-  // 週間ダイヤ（今日を含む 7 日）。ホームの帯と全画面の両方がこの 1 つの結果を使う。
-  // 画面ごとにフックを呼ぶと、同じ 7 日分を二重に取りに行くことになる。
-  // 本文の取得は週間ダイヤ画面を開いている間だけ（ホームの帯は種別しか使わない）。
+  // 週間ダイヤ（今日を含む 7 日）。使うのは WeeklyScreen だけ（ホームの週間ダイヤの帯は
+  // 廃止した）。ホームの更新ボタンもこの 1 つの結果を取り直す。
+  // 本文の取得は週間ダイヤ画面を開いている間だけ。
   const week = useWeekTimetables(now, true, 7, weeklyOpen)
 
   // ヘッダーのアイコンボタンの押下フィードバック
@@ -281,7 +281,8 @@ export default function App() {
       // 週一覧・お知らせも同じ操作で取り直す。個別の失敗は各画面で伝え、
       // 二次取得の遅延で主時刻表の更新ボタンを押せなくしない。
       if (ok) void Promise.allSettled([week.reload(), newsState.reload()])
-      showToast(ok ? '✓ 最新の時刻データに更新しました' : '⚠ 更新に失敗しました（オフライン？）')
+      // 言えるのは「取得した」ことだけで、「最新」とは言わない（design-decisions.md）
+      showToast(ok ? '✓ 時刻データを取得しました' : '⚠ 更新に失敗しました（オフライン？）')
     } finally {
       setRefreshing(false)
       // 取得が一瞬で終わっても、回転は必ず 1 周以上・周回の切れ目で止める
@@ -303,25 +304,34 @@ export default function App() {
     )
     if (!confirmed) return
 
+    // 各段は独立させる。1 段が失敗しても、残りの段は必ず行う（順序は変えない）
+    const step = async (name: string, fn: () => void | Promise<void>) => {
+      try {
+        await fn()
+      } catch (e) {
+        console.error(`アプリの初期化中にエラーが発生しました（${name}）:`, e)
+      }
+    }
+
     try {
       // 1. Service Worker の登録解除
-      if ('serviceWorker' in navigator) {
+      await step('Service Worker の登録解除', async () => {
+        if (!('serviceWorker' in navigator)) return
         const registrations = await navigator.serviceWorker.getRegistrations()
         for (const reg of registrations) {
           await reg.unregister()
         }
-      }
+      })
 
       // 2. localStorage のクリア
-      localStorage.clear()
+      await step('localStorage の削除', () => localStorage.clear())
 
       // 3. Cache Storage の完全削除（Workboxキャッシュ本体）
-      if ('caches' in window) {
+      await step('Cache Storage の削除', async () => {
+        if (!('caches' in window)) return
         const cacheKeys = await caches.keys()
         await Promise.all(cacheKeys.map(key => caches.delete(key)))
-      }
-    } catch (e) {
-      console.error('アプリの初期化中にエラーが発生しました:', e)
+      })
     } finally {
       // 4. 強制リロード（初期化時のみ reload を許可。途中で失敗しても
       //    掃除できた分を反映しつつ復旧を優先するため必ず実行する）
@@ -362,6 +372,33 @@ export default function App() {
   const headerRef = useRef<HTMLElement>(null)
   const cushionRef = useRef<HTMLDivElement>(null)
   useNativeBounce(headerRef, cushionRef)
+
+  // 読み込み中のスピナーと、時刻を出せない状態のカード。バスタブと、座標が届く前の
+  // マップタブの両方で同じものを出す（マップタブを空白のままにしない）
+  const statusPlaceholder = (
+    <>
+      {loading && (
+        <div className="flex flex-col items-center justify-center py-16 gap-3" style={{ padding: '0 20px' }}>
+          <Spinner size={32} />
+          <p className="text-[calc(13px*var(--font-scale))]" style={{ color: 'var(--text-muted)' }}>時刻表を読み込み中...</p>
+        </div>
+      )}
+
+      {hidesTimes(dataStatus) && (
+        <div style={{ padding: '0 20px' }}>
+          <StatusCard
+            status={dataStatus}
+            isOnline={isOnline}
+            fetchedAt={fetchedAt}
+            now={now}
+            refreshing={refreshing}
+            onRetry={handleRefresh}
+            errorMessage={error}
+          />
+        </div>
+      )}
+    </>
+  )
 
   const destination = currentRoute?.destination ?? (route === 'campus_to_station' ? '松永行き' : '大学行き')
   const originLabel = currentRoute?.origin ?? (route === 'campus_to_station' ? '大学発' : '松永発')
@@ -419,7 +456,7 @@ export default function App() {
             {/* お知らせ（状態は App で一元管理して受け渡す） */}
             <NewsScreen open={newsOpen} onClose={() => setNewsOpen(false)} {...newsState} />
 
-            {/* 週間ダイヤ（ホームの帯と同じ week の結果を使う） */}
+            {/* 週間ダイヤ（App の useWeekTimetables の結果を使う） */}
             <WeeklyScreen
               open={weeklyOpen}
               onClose={() => setWeeklyOpen(false)}
@@ -448,7 +485,9 @@ export default function App() {
                 enable: () => void push.enable(),
                 disable: () => void push.disable(),
               }}
-              updateAvailable={showUpdateBanner}
+              // バナーではなく待機中の更新そのものを渡す。「あとで」でバナーを閉じたあとも、
+              // 設定には更新があると出す
+              updateAvailable={needRefresh}
             />
 
             {/* ヘルプ */}
@@ -518,7 +557,9 @@ export default function App() {
                         type="button"
                         onClick={() => { tapFeedback(8); setWeeklyOpen(true) }}
                         // 表示は「9/10（木）」と短くしたので、読み上げには日付の全形を渡す
-                        aria-label={`${now.month() + 1}月${now.date()}日（${DAYS_JA[now.day()]}）・週間ダイヤを開く`}
+                        // aria-label は本文（DayBadge のラベルを含む）を上書きするので、種別も入れる。
+                        // ラベルは DayBadge が持つ文言を使い、ここに写しを作らない
+                        aria-label={`${now.month() + 1}月${now.date()}日（${DAYS_JA[now.day()]}）${diagramTypeLabel(diagramType)}・週間ダイヤを開く`}
                         className="flex items-center gap-2 rounded-[14px]"
                         style={{ background: 'var(--bg-input)', padding: '10px 13px', border: 'none', cursor: 'pointer', font: 'inherit' }}
                       >
@@ -558,26 +599,7 @@ export default function App() {
                 className="flex flex-col"
                 style={{ gap: 14, paddingBottom: 'calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + 16px)' }}
               >
-                {loading && (
-                  <div className="flex flex-col items-center justify-center py-16 gap-3" style={{ padding: '0 20px' }}>
-                    <Spinner size={32} />
-                    <p className="text-[calc(13px*var(--font-scale))]" style={{ color: 'var(--text-muted)' }}>時刻表を読み込み中...</p>
-                  </div>
-                )}
-
-                {hidesTimes(dataStatus) && (
-                  <div style={{ padding: '0 20px' }}>
-                    <StatusCard
-                      status={dataStatus}
-                      isOnline={isOnline}
-                      fetchedAt={fetchedAt}
-                      now={now}
-                      refreshing={refreshing}
-                      onRetry={handleRefresh}
-                      errorMessage={error}
-                    />
-                  </div>
-                )}
+                {statusPlaceholder}
 
                 {showTimes && (
                   <>
@@ -663,10 +685,18 @@ export default function App() {
               </main>
               )}
 
-              {/* マップタブ本文。地図・Street ViewともGoogle埋め込みiframeのため、
-                  他の2タブのように常時マウントしておく必然性はないが、非アクティブ時に
-                  iframeを都度破棄・再読み込みする無駄を避けるため、アクティブな間だけ
-                  マウントする現状の方式のまま維持する。 */}
+              {/* マップタブ本文。アクティブな間だけマウントする。離れると地図・Street View の
+                  iframe は破棄され、戻ると読み直す。常時マウントにすると、地図を見ない利用者の
+                  起動時にも Google の埋め込み 2 枚を読むことになる。それを避けるため、意図して
+                  都度読み直す方式にしている。
+                  座標（currentRoute）が届くまでは、バスタブと同じ読み込み中・取得失敗の表示を
+                  出す。座標は日をまたいでも変わらないので、stale のときも地図は出す。
+                  上余白はマップタブのヘッダー（MapTab）と同じ、下余白はタブバーのぶん。 */}
+              {activeTab === 'map' && (loading || !currentRoute) && (
+                <div style={{ padding: 'calc(env(safe-area-inset-top, 0px) + 22px) 0 calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + 16px)' }}>
+                  {statusPlaceholder}
+                </div>
+              )}
               {activeTab === 'map' && !loading && currentRoute && (
                 <div className="flex-1 flex flex-col">
                   <MapTab
