@@ -12,6 +12,17 @@ import { CONFIG } from './config.js'
 import type { GeminiThinkingLevel, Intermediate, IntermediateDayType, IntermediateRow } from './types.js'
 
 /**
+ * 設定の考える深さ（GeminiThinkingLevel）と、SDK の ThinkingLevel の対応。
+ * 型アサーションではなく表にしてあるのは、SDK の更新で enum から値が消えたときに
+ * 型検査（tsc）で気づけるようにするため
+ */
+const SDK_THINKING_LEVEL: Record<GeminiThinkingLevel, ThinkingLevel> = {
+  LOW: ThinkingLevel.LOW,
+  MEDIUM: ThinkingLevel.MEDIUM,
+  HIGH: ThinkingLevel.HIGH,
+}
+
+/**
  * OCR プロンプト（§8.5.3）。
  *
  * 【要件定義 v1.4 からの変更・2026-08-01 実地検証で承認済み】
@@ -256,7 +267,7 @@ export class CallBudgetExhaustedError extends Error {
  * 実行全体の締切に達したことを示す。
  *
  * 1リクエスト 180 秒 × 呼び出し上限 18 回だけでもワークフローの timeout-minutes: 20 を
- * 大きく超えうる。ジョブが強制終了されると PR 本文も Step Summary も残らず、
+ * 大きく超えうる。ジョブが強制終了されるとレポートも Step Summary も残らず、
  * 「何が起きたか分からないまま古いダイヤが残る」という最も観測しにくい失敗になる。
  * 締切前に打ち切って needs_review へ収束させ、必ず記録を残す。
  */
@@ -292,7 +303,7 @@ export class OcrClient {
     this.callCount = this.priorCalls
   }
 
-  /** 締切に達して OCR を打ち切ったか（PR・Step Summary への警告に使う） */
+  /** 締切に達して OCR を打ち切ったか（レポート・Step Summary の警告に使う） */
   get deadlineExceeded(): boolean {
     return this.deadlineHit
   }
@@ -365,8 +376,7 @@ export class OcrClient {
         responseMimeType: 'application/json',
         responseSchema: spec.schema,
         // 【v1.21】考える深さは読み取りの種類ごと（時刻表は LOW、学年暦は CONFIG.academicThinkingLevel）。
-        // GeminiThinkingLevel は SDK の ThinkingLevel と同じ文字列
-        thinkingConfig: { thinkingLevel: spec.thinkingLevel as ThinkingLevel },
+        thinkingConfig: { thinkingLevel: SDK_THINKING_LEVEL[spec.thinkingLevel] },
         mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
         abortSignal: AbortSignal.timeout(requestTimeoutMs),
         // temperature / topP / topK は指定しない（Gemini 3 公式推奨: 既定 1.0 のまま）

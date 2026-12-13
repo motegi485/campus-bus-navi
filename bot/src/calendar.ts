@@ -53,21 +53,16 @@ export interface CalendarResult {
   deletions: string[]
 }
 
-const emptyManaged = (): ManagedOverrides => ({ special: {}, event: {}, vacation: {}, academic: {}, holiday: {} })
-
 /** 管理カテゴリ（state.managed_overrides のキー）。優先順位の高い順 */
-const MANAGED_CATEGORIES = ['special', 'event', 'vacation', 'academic', 'holiday'] as const
-type ManagedCategory = (typeof MANAGED_CATEGORIES)[number]
+export const MANAGED_CATEGORIES = ['special', 'event', 'vacation', 'academic', 'holiday'] as const
+export type ManagedCategory = (typeof MANAGED_CATEGORIES)[number]
+
+// キーは MANAGED_CATEGORIES と揃える
+const emptyManaged = (): ManagedOverrides => ({ special: {}, event: {}, vacation: {}, academic: {}, holiday: {} })
 
 function flatten(managed: ManagedOverrides): Record<string, string> {
   // special・academic は後から追加したフィールドなので、旧 state.json を読んだときは undefined になりうる
-  return {
-    ...(managed.special ?? {}),
-    ...(managed.event ?? {}),
-    ...(managed.vacation ?? {}),
-    ...(managed.academic ?? {}),
-    ...(managed.holiday ?? {}),
-  }
+  return Object.assign({}, ...MANAGED_CATEGORIES.map((cat) => managed[cat] ?? {}))
 }
 
 /** 土日か祝日か（学年暦の授業日を override にするかの判定） */

@@ -14,6 +14,7 @@ import {
   eventIdForDate,
   isManualEventDate,
   isOffDay,
+  MANAGED_CATEGORIES,
   type CalendarResult,
 } from './calendar.js'
 import { CONFIG } from './config.js'
@@ -478,9 +479,10 @@ export function buildPlan(input: PlanInput): PlanOutput {
   // Bot の管理キーかを見ないと、前回 Bot が張った special を人の override と誤認し、日ごとに付け外しが起きる
   const managedNow = input.state.managed_overrides
   const isBotKey = (date: string) =>
-    [managedNow?.special, managedNow?.event, managedNow?.vacation, managedNow?.academic, managedNow?.holiday].some(
-      (cat) => cat?.[date] !== undefined && cat[date] === input.liveOverrides[date],
-    )
+    MANAGED_CATEGORIES.some((cat) => {
+      const id = managedNow?.[cat]?.[date]
+      return id !== undefined && id === input.liveOverrides[date]
+    })
   const manualSpecialDates: string[] = []
   for (const [date, d] of [...manualDates].sort(([a], [b]) => a.localeCompare(b))) {
     const fileName = `${eventIdForDate(date)}.json`

@@ -93,6 +93,18 @@ describe('手置きの event ファイル（§1.4-4）', () => {
     expect(next.calendar.nextOverrides['2026-08-23']).toBe('timetable_special')
   })
 
+  it('学年暦の管理キー（academic）も、人の override と誤認しない', () => {
+    // Bot が学年暦から張った override は人の指定ではないので、手置きファイルの日は特別ダイヤにする
+    const files = { 'timetable_event_20260823.json': tt('timetable_event_20260823') }
+    const state: State = {
+      version: 1,
+      managed_overrides: { special: {}, event: {}, vacation: {}, holiday: {}, academic: { '2026-08-23': 'timetable_weekday' } },
+    }
+    const p = plan(['2026-08-23'], files, { '2026-08-23': 'timetable_weekday' }, state)
+    expect(p.calendar.nextOverrides['2026-08-23']).toBe('timetable_special')
+    expect(p.warnings).toContainEqual(expect.objectContaining({ code: 'event_manual_file_unreferenced', level: 'warn' }))
+  })
+
   it('複数日の掲示では手置きの日だけを外し、他の日は作成して state に記録する', () => {
     const files = { 'timetable_event_20260824.json': tt('timetable_event_20260824', '07:00') }
     const p = plan(['2026-08-23', '2026-08-24'], files, { '2026-08-24': 'timetable_event_20260824' })
