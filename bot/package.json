@@ -9,7 +9,6 @@
   "description": "福山大学スクールバス時刻表の自動取り込み Bot（フロントエンドとは依存を分離する）",
   "scripts": {
     "start": "tsx src/index.ts",
-    "dry-run": "tsx src/index.ts",
     "ocr:check": "tsx tools/ocr-check.ts",
     "academic:check": "tsx tools/academic-check.ts",
     "typecheck": "tsc --noEmit",
