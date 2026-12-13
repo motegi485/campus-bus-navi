@@ -409,7 +409,9 @@ describe('反映済みの知らせと取り消し手順は、本体ではなく�
 
   it('末尾に、反映済みの知らせと取り消し手順が入る', () => {
     const footer = buildAppliedFooter()
-    expect(footer).toContain('すでに本番へ反映済みです')
+    expect(footer).toContain('すでに本番（main）へ反映済みです')
+    // 確かめているのは push まで。Pages のビルドは見ていないことを書く
+    expect(footer).toContain('ビルドの成否は確かめていません')
     expect(footer).toContain(rollbackSection().join('\n'))
   })
 
@@ -417,8 +419,9 @@ describe('反映済みの知らせと取り消し手順は、本体ではなく�
     // ワークフローは cat で 2 つのファイルをそのままつなぐ
     const mail = report() + buildAppliedFooter()
     expect(mail).toContain(
-      '- [ ] override の日付・参照先\n\n問題がなければ何もする必要はありません。すでに本番へ反映済みです。\n\n## 取り消したいとき\n',
+      '- [ ] override の日付・参照先\n\n問題がなければ何もする必要はありません。すでに本番（main）へ反映済みです。',
     )
+    expect(mail).toContain('確かめていません）。\n\n## 取り消したいとき\n')
   })
 })
 

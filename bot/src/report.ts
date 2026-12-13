@@ -430,7 +430,14 @@ export function buildReport(input: ReportInput): string {
  * 本体は箇条書きで終わるので、空行が無いと最初の文が箇条書きの続きとして描画される。
  */
 export function buildAppliedFooter(): string {
-  return ['', '問題がなければ何もする必要はありません。すでに本番へ反映済みです。', '', ...rollbackSection()].join('\n')
+  // 「反映済み」は main への push までを指す。Pages のビルドは見ていないので、そう書く
+  return [
+    '',
+    '問題がなければ何もする必要はありません。すでに本番（main）へ反映済みです。' +
+      'アプリに出るのは、Cloudflare Pages が main からビルドして公開したあとです（このメールでは、ビルドの成否は確かめていません）。',
+    '',
+    ...rollbackSection(),
+  ].join('\n')
 }
 
 /**
