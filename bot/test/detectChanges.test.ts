@@ -393,6 +393,47 @@ describe('通常ダイヤのリンクが無いときの警告レベル', () => {
     const { warnings } = await detectChanges([regularLink()], state, TODAY)
     expect(regularMissing(warnings)).toEqual([])
   })
+
+  // 【v1.29】期間がすべて過去の長期休暇は取り込まない（event の「全日付が過去」と同じ規則）
+  describe('期間が過ぎた長期休暇の掲示', () => {
+    const PAST_URL = 'https://www.fukuyama-u.ac.jp/wp-content/uploads/2025/07/0818.jpg'
+    const pastLink = (): ClassifiedLink => ({ ...vacationLink('2025-08-18', '2025-09-23'), url: PAST_URL, rawHref: PAST_URL })
+
+    it('画像を取得せずに見送り、取り込みの失敗とは数えない', async () => {
+      const calls = stubFetch(() => imageResponse(jpeg(0xe0)))
+      const { decisions, warnings } = await detectChanges([pastLink()], stateWithRegular({ sha256: 'sha-regular', checked_at: TODAY }), TODAY)
+      expect(calls).toHaveLength(0)
+      expect(decisions).toHaveLength(1)
+      expect(decisions[0]).toMatchObject({ key: 'vacation:summer', action: 'skip' })
+      expect(decisions[0]!.failure).toBeUndefined()
+      expect(decisions[0]!.reason).toContain('2025-08-18〜2025-09-23')
+      expect(warnings.filter((w) => w.code === 'vacation_duplicate_season')).toEqual([])
+    })
+
+    it('ページで上に残っていても、同じ季節の今の掲示を「2 件目」として捨てさせない', async () => {
+      stubFetch(() => imageResponse(jpeg(0xe0)))
+      const { decisions, warnings } = await detectChanges(
+        [pastLink(), vacationLink()],
+        stateWithRegular({ sha256: 'sha-regular', checked_at: TODAY }),
+        TODAY,
+      )
+      expect(decisions.map((d) => [d.link.url, d.action])).toEqual([
+        [PAST_URL, 'skip'],
+        [VACATION_URL, 'ocr'],
+      ])
+      expect(warnings.filter((w) => w.code === 'vacation_duplicate_season')).toEqual([])
+    })
+
+    it('終了日が今日の掲示と、終了日が読めていない掲示は、これまでどおり処理する', async () => {
+      stubFetch(() => imageResponse(jpeg(0xe0)))
+      const state = stateWithRegular({ sha256: 'sha-regular', checked_at: TODAY })
+      const endsToday = await detectChanges([vacationLink('2026-07-20', TODAY)], state, TODAY)
+      expect(endsToday.decisions[0]!.action).toBe('ocr')
+      const { end: _end, ...noEnd } = vacationLink()
+      const unknownEnd = await detectChanges([noEnd], state, TODAY)
+      expect(unknownEnd.decisions[0]!.action).toBe('ocr')
+    })
+  })
 })
 
 // ---------------------------------------------------------------------------

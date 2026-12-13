@@ -407,6 +407,19 @@ export async function detectChanges(
       continue
     }
 
+    // vacation: 期間がすべて過去ならスキップ（event の「全日付が過去」と同じ規則）。
+    // 下の重複の判定より前に置く。過ぎた掲示がページに残っていても、同じ季節の新しい掲示を
+    // 「2 件目」として捨てさせないため。failure は付けない（取り込みの失敗ではない）
+    if (link.kind === 'vacation' && link.end && isBefore(link.end, today)) {
+      decisions.push({
+        key,
+        link,
+        action: 'skip',
+        reason: `期間がすべて過去の長期休暇のため取り込みません（${link.start}〜${link.end}）。`,
+      })
+      continue
+    }
+
     // 同一季節の vacation が複数ある場合は最初の1件のみ採用
     if (link.kind === 'vacation' && link.season) {
       if (seenSeasons.has(link.season)) {
