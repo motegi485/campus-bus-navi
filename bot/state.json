@@ -11,7 +11,7 @@
     "processed_at": "2026-09-25T09:25:38+09:00",
     "etag": "\"a2ed3-65ba846b8b64f\"",
     "last_modified": "Thu, 17 Sep 2026 06:55:59 GMT",
-    "checked_at": "2026-12-12"
+    "checked_at": "2026-12-13"
   },
   "vacations": {
     "summer": {
@@ -44,31 +44,13 @@
       "processed_at": "2026-11-29T11:56:25+09:00",
       "etag": "\"71884-6613c55fc6416\"",
       "last_modified": "Fri, 27 Nov 2026 06:40:28 GMT",
-      "checked_at": "2026-12-12"
+      "checked_at": "2026-12-13"
     }
   },
-  "events": {
-    "2026-12-12": {
-      "url": "https://www.fukuyama-u.ac.jp/wp-content/uploads/2026/11/スクールバス20261212-724x1024.jpg",
-      "sha256": "38da6fce31566622d046090009024fd8229d4981ac396faf904a8b77037b67e8",
-      "label": "公募推薦型選抜Ｂ",
-      "dates": [
-        "2026-12-12"
-      ],
-      "derived": [
-        "timetable_event_20261212"
-      ],
-      "processed_at": "2026-11-29T11:56:25+09:00",
-      "etag": "\"59307-6613c55be9f6c\"",
-      "last_modified": "Fri, 27 Nov 2026 06:40:24 GMT",
-      "checked_at": "2026-12-12"
-    }
-  },
+  "events": {},
   "managed_overrides": {
     "special": {},
-    "event": {
-      "2026-12-12": "timetable_event_20261212"
-    },
+    "event": {},
     "vacation": {
       "2026-12-22": "timetable_vacation_winter_weekday",
       "2026-12-23": "timetable_vacation_winter_weekday",
@@ -79,7 +61,6 @@
     },
     "academic": {},
     "holiday": {
-      "2027-01-01": "timetable_holiday",
       "2027-02-11": "timetable_holiday",
       "2027-02-23": "timetable_holiday",
       "2027-03-22": "timetable_holiday",
@@ -105,6 +86,7 @@
     "calls": 14
   },
   "suppressed_overrides": {
+    "2027-01-01": "timetable_holiday",
     "2027-01-11": "timetable_weekday",
     "2027-02-06": "timetable_weekday"
   },
@@ -217,7 +199,7 @@
       ],
       "etag": "\"1e2dc-64e4f74e64650\"",
       "last_modified": "Tue, 31 Mar 2026 10:30:30 GMT",
-      "checked_at": "2026-12-12"
+      "checked_at": "2026-12-13"
     }
   }
 }
