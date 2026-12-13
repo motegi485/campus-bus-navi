@@ -21,13 +21,29 @@ import { fileURLToPath } from 'node:url'
 
 const REPO_ROOT = new URL('../../', import.meta.url)
 const PUSH_SW_PATH = fileURLToPath(new URL('public/push-sw.js', REPO_ROOT))
-const TIMETABLE_PATH = fileURLToPath(
-  new URL('public/data/timetables/timetable_vacation_summer_weekday.json', REPO_ROOT)
-)
 
+/** ID の語（vacation・closed・special）でダイヤの種別が決まるので、ID は実在の形にする */
 const TIMETABLE_ID = 'timetable_vacation_summer_weekday'
-const TIMETABLE = JSON.parse(readFileSync(TIMETABLE_PATH, 'utf-8')) as {
-  routes: Record<string, { schedule: { departure: string }[] }>
+/**
+ * テストが使う便だけを持つ時刻表（本番の public/data は Bot が書き換えるので読まない）。
+ * 松永発 08:00 は「20 分前予約の 07:50 の push で名指ししない」反例に、08:12 が無いことは
+ * 「実在しない便を名指ししない」に使う。
+ */
+const TIMETABLE = {
+  routes: {
+    station_to_campus: {
+      origin: '松永発',
+      destination: '大学行き',
+      bus_stop_name: '松永 バス乗り場',
+      schedule: ['08:00', '08:10', '15:00', '16:00'].map(departure => ({ departure, note: '' })),
+    },
+    campus_to_station: {
+      origin: '大学発',
+      destination: '松永行き',
+      bus_stop_name: '大学 バス乗り場',
+      schedule: [{ departure: '08:20', note: '' }],
+    },
+  },
 }
 
 /** push-sw.js が読む予約の写し（src/utils/pushMirror.ts が書く形） */
@@ -124,6 +140,12 @@ function loadPushSw(options: {
   calendarRules?: { default_rules: Record<string, string>; overrides?: Record<string, string> }
   /** 時刻表 JSON を取得できない状況（ネットワークもキャッシュも空）を作る */
   timetableMissing?: boolean
+  /** 時刻表 JSON の取得の失敗の仕方（timetableMissing より細かく作る） */
+  timetableFetch?: 'network-error' | 'http-500'
+  /** timetable-data キャッシュに時刻表 JSON がある */
+  timetableCached?: boolean
+  /** caches.open に渡ったキャッシュ名を記録する */
+  openedCaches?: string[]
 }): PushSwModule {
   const timetableId = options.timetableId === undefined ? TIMETABLE_ID : options.timetableId
 
@@ -135,11 +157,26 @@ function loadPushSw(options: {
       } })
       return Promise.resolve({ ok: true, json: () => Promise.resolve(rules) })
     }
-    if (options.timetableMissing) return Promise.reject(new Error('offline'))
+    if (options.timetableMissing || options.timetableFetch === 'network-error') return Promise.reject(new Error('offline'))
+    if (options.timetableFetch === 'http-500') {
+      return Promise.resolve({ ok: false, status: 500, json: () => Promise.reject(new Error('本文を読んではいけない')) })
+    }
     return Promise.resolve({ ok: true, json: () => Promise.resolve(TIMETABLE) })
   }
 
-  const cachesStub = { open: () => Promise.resolve({ match: () => Promise.resolve(undefined) }) }
+  const cachesStub = {
+    open: (name: string) => {
+      options.openedCaches?.push(name)
+      return Promise.resolve({
+        match: (path: string) =>
+          Promise.resolve(
+            options.timetableCached && path === `/data/timetables/${timetableId}.json`
+              ? { json: () => Promise.resolve(TIMETABLE) }
+              : undefined,
+          ),
+      })
+    },
+  }
   const selfStub = { addEventListener: () => undefined, registration: {}, clients: {} }
 
   const factory = new Function(
@@ -207,6 +244,15 @@ describe('selectReservations', () => {
     const sw = loadPushSw({ mirror: null, now: '2026-08-17T08:00:00+09:00' })
     // 08:10 + 遅側の余裕 3 分 = 08:13 が上端
     expect(sw.selectReservations(one, '2026-08-17', 8 * 60 + 14)).toEqual([])
+  })
+
+  it('窓の両端（07:59 と 08:13）ちょうどは含む', () => {
+    const sw = loadPushSw({ mirror: null, now: '2026-08-17T08:00:00+09:00' })
+    for (const nowMinutes of [7 * 60 + 59, 8 * 60 + 13]) {
+      expect(sw.selectReservations(one, '2026-08-17', nowMinutes), String(nowMinutes)).toEqual([
+        { route: 'station_to_campus', departure: '08:10', minutes: 490 },
+      ])
+    }
   })
 
   it('対象日が違う写しは採用しない', () => {
@@ -301,6 +347,23 @@ describe('buildNotifications（レビューの反例）', () => {
     const list = await sw.buildNotifications()
     expect(list[0].title).toBe(FALLBACK_TITLE)
   })
+
+  it.each(['network-error', 'http-500'] as const)(
+    '時刻表の取得が失敗（%s）しても、timetable-data キャッシュにあればそれで便を名指しする',
+    async timetableFetch => {
+      const openedCaches: string[] = []
+      const sw = loadPushSw({
+        mirror: mirror([{ route: 'station_to_campus', departure: '08:10', leadMinutes: 10 }]),
+        now: '2026-08-17T08:00:00+09:00',
+        timetableFetch,
+        timetableCached: true,
+        openedCaches,
+      })
+      const list = await sw.buildNotifications()
+      expect(list.map(n => n.title)).toEqual(['08:10 発  あと 10 分'])
+      expect(openedCaches).toEqual(['timetable-data'])
+    },
+  )
 
   it('両ルートが同時に該当したら、それぞれ別のタグで出す', async () => {
     const sw = loadPushSw({

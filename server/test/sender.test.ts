@@ -7,6 +7,8 @@
  *     リマインドを消す。修正前は索引の無い endpoint の列で検索し、表全体を走査していた
  *   - 削除の文は、通知オフの 2 経路と同じ deleteSubscriptionStatements を使う
  *   - 記録に失敗したら 500 と recorded: false を返す
+ *   - push サービスの 5xx では購読を残す。targets が空・JSON でない要求は 400（同 F138）
+ *   - 401 / 403（rejected）の扱いは F111 で見直すので、ここでは固定しない
  *
  * push の送信先は fetch を差し替えた偽物で、外へは出ない。
  */
@@ -96,5 +98,31 @@ describe('ReminderSender の後片付け', () => {
     const response = await sender(DB).fetch(request([{ id: 'rem-expired', endpoint: EXPIRED }]))
     expect(response.status).toBe(500)
     expect(await response.json()).toMatchObject({ expired: 1, recorded: false })
+  })
+
+  it('push サービスの 500 は失敗として数え、購読もリマインドも消さない（次の分に再送できる）', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('busy', { status: 500 })))
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const { DB, statements } = database()
+    const response = await sender(DB).fetch(request([{ id: 'rem-busy', endpoint: SENT }]))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ sent: 0, expired: 0, failed: 1, rejected: 0, recorded: true })
+    expect(statements).toEqual([])
+    expect(DB.batch).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['JSON でない本文', 'not json'],
+    ['targets が空', JSON.stringify({ targets: [] })],
+    ['targets が無い', JSON.stringify({})],
+  ])('%s は 400 で、送らず記録もしない', async (_label, body) => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const { DB } = database()
+    const response = await sender(DB).fetch(new Request('https://sender/send', { method: 'POST', body }))
+    expect(response.status).toBe(400)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(DB.batch).not.toHaveBeenCalled()
   })
 })

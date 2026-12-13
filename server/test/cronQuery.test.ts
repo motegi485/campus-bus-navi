@@ -8,6 +8,9 @@
  *   - 窓を過ぎた未送信の行・送信済みの行・前日の行は引かない
  *   - 下限が索引 idx_reminders_pending の範囲として使われる
  *
+ * 同じ Miniflare の別の D1 で、schema.sql と migrations/ が同じ形の表・索引を作ることと、
+ * Pages Functions の購読・予約の SQL（UPSERT・選び直し・解除）が実 SQLite で通ることも確かめる（同 F112）。
+ *
  * SQL は Worker の run() が実際に prepare した文と bind の値を、モックの D1 で受け取ってから
  * 実 SQLite で実行する（文を写さない）。外部接続と秘密情報は使わない。
  *
@@ -15,9 +18,12 @@
  * rateLimitRuntime.test.ts と同じく借りている。wrangler を上げたら、このテストが import・型の段階で通るかを確かめる。
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
 import worker, { type Env } from '../src/index'
+import { onRequestPost as subscribe, onRequestDelete as removeSubscription } from '../../functions/api/subscribe'
+import { onRequestGet as getReminders, onRequestPost as saveReminders } from '../../functions/api/reminders'
+import { subscriptionId } from '../src/subscription.js'
 import { VALID_LEAD_MINUTES, notifyAtEpochMs, selectDue, toJst, type ReminderRow } from '../src/schedule.js'
 import { WORKER_TOML, readTomlString } from './support/wranglerToml.js'
 import type { Timetable } from '../../src/types/timetable'
@@ -60,6 +66,45 @@ const noOutbound = () => { throw new Error('テスト中の外部通信は禁止
 
 let runtime: Miniflare | undefined
 let db: Awaited<ReturnType<Miniflare['getD1Database']>>
+/** schema.sql と migration の一致を確かめるための、別の空の D1 */
+let migrated: typeof db
+
+/** SQL ファイルのコメントを外し、文ごとに分ける（D1 の exec は改行で区切るので使わない） */
+const sqlStatements = (text: string) => text.replace(/--.*$/gm, '').split(';').map(s => s.trim()).filter(Boolean)
+/** 作業コピーが CRLF でも同じに読む */
+const readSql = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+const SCHEMA = readSql('../src/schema.sql')
+/** migrations/ の全ファイル（名前の順に流す） */
+const MIGRATIONS = readdirSync(new URL('../migrations/', import.meta.url))
+  .filter(name => name.endsWith('.sql'))
+  .sort()
+  .map(name => readSql(`../migrations/${name}`))
+
+/**
+ * 最初の migration（0001）より前に本番へ流した schema.sql（688fbd7）の文。
+ * 固定の値で持つ。今の schema.sql から作ると、migration を書かずに schema.sql だけを変えたときに気づけない。
+ */
+const SCHEMA_BEFORE_MIGRATIONS = `
+CREATE TABLE IF NOT EXISTS subscriptions (
+  id          TEXT PRIMARY KEY,
+  endpoint    TEXT NOT NULL,
+  p256dh      TEXT NOT NULL,
+  auth        TEXT NOT NULL,
+  created_at  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reminders (
+  id              TEXT PRIMARY KEY,
+  subscription_id TEXT NOT NULL,
+  date_key        TEXT NOT NULL,
+  route           TEXT NOT NULL,
+  departure       TEXT NOT NULL,
+  lead_minutes    INTEGER NOT NULL,
+  sent_at         INTEGER,
+  FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_reminders_pending ON reminders (date_key, sent_at);
+CREATE INDEX IF NOT EXISTS idx_reminders_subscription ON reminders (subscription_id);
+`
 
 beforeAll(async () => {
   runtime = new Miniflare(convertV4MiniflareOptions({
@@ -69,16 +114,16 @@ beforeAll(async () => {
       modules: true,
       script: 'export default { fetch: () => new Response("unused", { status: 404 }) }',
       compatibilityDate: readTomlString(WORKER_TOML, 'compatibility_date'),
-      d1Databases: ['DB'],
+      d1Databases: ['DB', 'MIGRATED', 'API'],
       outboundService: noOutbound,
     }],
   } as Parameters<typeof convertV4MiniflareOptions>[0]))
   await runtime.ready
   db = await runtime.getD1Database('DB')
+  migrated = await runtime.getD1Database('MIGRATED')
 
   // schema.sql をそのまま流す（コメントを外し、文ごとに実行する）
-  const schema = readFileSync(new URL('../src/schema.sql', import.meta.url), 'utf8').replace(/--.*$/gm, '')
-  for (const statement of schema.split(';').map(s => s.trim()).filter(Boolean)) {
+  for (const statement of sqlStatements(SCHEMA)) {
     await db.prepare(statement).run()
   }
   await db.prepare('INSERT INTO subscriptions (id, endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?)')
@@ -150,5 +195,126 @@ describe('Cron の送信対象の SELECT（実 SQLite）', () => {
     const details = plan.results.map(r => r.detail).join('\n')
     // SQLite の表示の細部（例: `notify_at>? AND notify_at<?`）には依存せず、索引の名前と下限だけを見る
     expect(details).toMatch(/idx_reminders_pending \([^)]*notify_at>\?/)
+  })
+})
+
+/**
+ * 列の形（名前・型・NOT NULL・主キー）。列の順と既定値は比べない
+ * （ALTER TABLE ADD COLUMN は末尾に足し、NOT NULL の列には既定値が要るので 0001 は DEFAULT 0 を付ける）
+ */
+async function columns(target: typeof db, table: string) {
+  const info = await target.prepare(`PRAGMA table_info(${table})`).all<{ name: string; type: string; notnull: number; pk: number; dflt_value: unknown }>()
+  return Object.fromEntries(info.results.map(c => [c.name, { type: c.type, notnull: c.notnull, pk: c.pk }]))
+}
+
+/** 索引の名前と、その列の並び（明示した索引だけ。主キーの自動索引は名前が sqlite_autoindex_*） */
+async function indexes(target: typeof db, table: string) {
+  const list = await target.prepare(`PRAGMA index_list(${table})`).all<{ name: string }>()
+  const out: Record<string, string[]> = {}
+  for (const { name } of list.results) {
+    const info = await target.prepare(`PRAGMA index_info(${name})`).all<{ seqno: number; name: string }>()
+    out[name] = info.results.sort((a, b) => a.seqno - b.seqno).map(c => c.name)
+  }
+  return out
+}
+
+describe('schema.sql と migrations/ の一致（実 SQLite。2026-12-13 の監査 F112）', () => {
+  it('migration 前の形に migrations/ を順に流すと、schema.sql を新しく流した DB と同じ列・索引になり、既存行の notify_at が埋まる', async () => {
+    expect(MIGRATIONS.length).toBeGreaterThan(0)
+    for (const statement of sqlStatements(SCHEMA_BEFORE_MIGRATIONS)) await migrated.prepare(statement).run()
+
+    const existing = [
+      { id: 'a', departure: '08:10', lead: 10 },
+      { id: 'b', departure: '23:59', lead: 20 },
+      // 0 時台で、通知の時刻が前日に入る行
+      { id: 'c', departure: '00:03', lead: 5 },
+    ]
+    await migrated.prepare('INSERT INTO subscriptions (id, endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(SUBSCRIPTION, ENDPOINT, 'k', 'a', 0).run()
+    await migrated.batch(existing.map(row => migrated.prepare(
+      `INSERT INTO reminders (id, subscription_id, date_key, route, departure, lead_minutes, sent_at)
+       VALUES (?, ?, ?, ?, ?, ?, NULL)`
+    ).bind(row.id, SUBSCRIPTION, TODAY, ROUTE, row.departure, row.lead)))
+
+    for (const migration of MIGRATIONS) {
+      for (const statement of sqlStatements(migration)) await migrated.prepare(statement).run()
+    }
+
+    for (const table of ['subscriptions', 'reminders']) {
+      expect(await columns(migrated, table), table).toEqual(await columns(db, table))
+      expect(await indexes(migrated, table), table).toEqual(await indexes(db, table))
+    }
+    expect((await indexes(db, 'reminders')).idx_reminders_pending).toEqual(['date_key', 'sent_at', 'notify_at'])
+
+    const filled = await migrated.prepare('SELECT id, notify_at FROM reminders ORDER BY id').all<{ id: string; notify_at: number }>()
+    expect(filled.results).toEqual(existing.map(row => ({ id: row.id, notify_at: notifyAtEpochMs(TODAY, row.departure, row.lead) })))
+  })
+})
+
+describe('Pages Functions の購読・予約の SQL（実 SQLite。2026-12-13 の監査 F112）', () => {
+  const API_ENDPOINT = 'https://fcm.googleapis.com/fcm/send/api-flow'
+  const ORIGIN = 'https://app.example.test'
+  /** 同じデプロイの静的ファイル（カレンダーと時刻表）だけを返す ASSETS */
+  const ASSETS = {
+    fetch: async (input: RequestInfo | URL) => {
+      const path = new URL(input instanceof Request ? input.url : String(input)).pathname
+      if (path === '/data/calendar_rules.json') {
+        return Response.json({ default_rules: Object.fromEntries(['0', '1', '2', '3', '4', '5', '6'].map(d => [d, 'timetable_weekday'])), overrides: {} })
+      }
+      if (path === '/data/timetables/timetable_weekday.json') return Response.json(timetable)
+      return new Response('not found', { status: 404 })
+    },
+  }
+  const call = (handler: (context: never) => Response | Promise<Response>, method: string, body?: unknown, query = '') =>
+    handler({
+      request: new Request(`${ORIGIN}/api/x${query}`, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+      env: { DB: api, ASSETS },
+    } as never)
+  let api: typeof db
+
+  beforeAll(async () => {
+    api = await runtime!.getD1Database('API')
+    for (const statement of sqlStatements(SCHEMA)) await api.prepare(statement).run()
+  })
+
+  it('購読 → 予約 → 取得 → 選び直し（ON CONFLICT で sent_at を保つ）→ 解除で、行が正しく増減する', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(`${TODAY}T07:00:00+09:00`))
+    try {
+      const subId = await subscriptionId(API_ENDPOINT)
+      const rows = async () =>
+        (await api.prepare('SELECT departure, lead_minutes, notify_at, sent_at FROM reminders WHERE subscription_id = ? ORDER BY departure')
+          .bind(subId).all<{ departure: string; lead_minutes: number; notify_at: number; sent_at: number | null }>()).results
+
+      expect((await call(subscribe, 'POST', { endpoint: API_ENDPOINT, p256dh: 'k', auth: 'a' })).status).toBe(200)
+      const save = (departures: string[], leadMinutes: number) =>
+        call(saveReminders, 'POST', { endpoint: API_ENDPOINT, dateKey: TODAY, route: ROUTE, departures, leadMinutes })
+      expect((await save(['17:05', '17:10'], 10)).status).toBe(200)
+
+      // 取得の SQL に ORDER BY は無いので、並べてから過不足なく比べる（重複や余分な行も落とす）
+      const listed = await (await call(getReminders, 'GET', undefined, `?endpoint=${encodeURIComponent(API_ENDPOINT)}&dateKey=${TODAY}`))
+        .json() as { reminders: { departure: string }[] }
+      listed.reminders.sort((a, b) => a.departure.localeCompare(b.departure))
+      expect(listed).toEqual({ reminders: [
+        { route: ROUTE, departure: '17:05', leadMinutes: 10 },
+        { route: ROUTE, departure: '17:10', leadMinutes: 10 },
+      ] })
+
+      // 送信済みの便を、リードだけ変えて選び直す。外した便は消え、残した便は 1 行のまま lead と notify_at が変わる
+      await api.prepare('UPDATE reminders SET sent_at = 123 WHERE subscription_id = ? AND departure = ?').bind(subId, '17:10').run()
+      expect((await save(['17:10'], 20)).status).toBe(200)
+      expect(await rows()).toEqual([
+        { departure: '17:10', lead_minutes: 20, notify_at: notifyAtEpochMs(TODAY, '17:10', 20), sent_at: 123 },
+      ])
+
+      expect((await call(removeSubscription, 'DELETE', { endpoint: API_ENDPOINT })).status).toBe(200)
+      expect(await rows()).toEqual([])
+      expect(await api.prepare('SELECT id FROM subscriptions WHERE id = ?').bind(subId).first()).toBeNull()
+    } finally {
+      vi.restoreAllMocks()
+    }
   })
 })

@@ -12,7 +12,18 @@ const require = createRequire(import.meta.url)
 const ts = require('typescript')
 const dayjs = require('dayjs')
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const timetable = JSON.parse(readFileSync(path.join(root, 'public/data/timetables/timetable_weekday.json'), 'utf8'))
+/**
+ * テスト用の最小の時刻表（本番の public/data は Bot が書き換えるので読まない）。
+ * 使う便: 大学発 08:10・08:20（07:00 より後）と松永発 08:35。23:59 は無い（ダイヤに無い予約の検査に使う）。
+ */
+const fixtureTimetable = (id, campus, station) => ({
+  id, name: id,
+  routes: {
+    campus_to_station: { origin: '大学発', destination: '松永行き', bus_stop_name: '大学 バス乗り場', bus_stop_coords: { lat: 0, lng: 0 }, schedule: campus.map(departure => ({ departure, note: '' })) },
+    station_to_campus: { origin: '松永発', destination: '大学行き', bus_stop_name: '松永 バス乗り場', bus_stop_coords: { lat: 0, lng: 0 }, schedule: station.map(departure => ({ departure, note: '' })) },
+  },
+})
+const timetable = fixtureTimetable('timetable_weekday', ['08:10', '08:20'], ['08:35'])
 
 function createRunner() {
   const slots = []
@@ -359,6 +370,108 @@ test('時刻表フックは新しい本文だけで古いカレンダーの鮮�
   assert.equal(value.fetchedAt, Date.parse(oldDate))
 })
 
+// 当日表示の安全規則を担う純関数（2026-12-13 の監査 F043）
+test('次発: 現在の分と同じ発車は通過済み、不正な時刻は飛ばし、最終便のあとは null と 0', t => {
+  t.mock.method(console, 'warn', () => {})
+  const { findNextBus, countRemainingBuses } = loader(createRunner())('src/utils/findNextBus.ts')
+  const schedule = ['07:50', '08:10', '08:10', '8:15', '08:30'].map(departure => ({ departure, note: '' }))
+  const at = hhmm => dayjs(`2026-10-15T${hhmm}`)
+  assert.deepEqual(findNextBus(schedule, at('08:00')), { entry: schedule[1], minutesUntil: 10, index: 1, headwayMinutes: 20 })
+  // 08:10 ちょうどは通過済み。前便は同じ時刻の 2 本ではなく 08:10（間隔 0 にしない）、不正な 8:15 は飛ばす
+  assert.deepEqual(findNextBus(schedule, at('08:10')), { entry: schedule[4], minutesUntil: 20, index: 4, headwayMinutes: 20 })
+  assert.equal(findNextBus(schedule, at('07:00')).headwayMinutes, null)
+  assert.equal(countRemainingBuses(schedule, at('08:00')), 3)
+  assert.equal(findNextBus(schedule, at('08:30')), null)
+  assert.equal(countRemainingBuses(schedule, at('08:30')), 0)
+})
+
+test('データ状態: 判定の順（読み込み中 → データなし → 日付跨ぎ → オフライン → 取得失敗 → 本文の古さ）と、時刻を隠す状態', () => {
+  const { deriveDataStatus, hidesTimes, showsBand, STALE_DATA_THRESHOLD_MS } = loader(createRunner())('src/utils/deriveDataStatus.ts')
+  const nowMs = Date.UTC(2026, 9, 15, 0, 0, 0)
+  const base = { loading: false, refetching: false, error: null, stale: false, hasTimetable: true, isOnline: true, fetchedAt: nowMs, nowMs }
+  const cases = [
+    [{ loading: true, error: 'x', stale: true, isOnline: false }, 'ok'],
+    [{ error: 'x', hasTimetable: false, stale: true }, 'no-data'],
+    [{ stale: true, refetching: true, isOnline: false }, 'refetching-stale'],
+    [{ stale: true, error: 'x', isOnline: false }, 'stale'],
+    [{ isOnline: false, error: 'x' }, 'offline'],
+    [{ error: 'x' }, 'fetch-failed'],
+    [{ fetchedAt: nowMs - STALE_DATA_THRESHOLD_MS }, 'stale-data'],
+    [{ fetchedAt: nowMs - STALE_DATA_THRESHOLD_MS + 1 }, 'ok'],
+    // 端末時計の巻き戻し（差が負）は判定しない
+    [{ fetchedAt: nowMs + 60_000 }, 'ok'],
+    [{ fetchedAt: null }, 'ok'],
+  ]
+  for (const [input, expected] of cases) assert.equal(deriveDataStatus({ ...base, ...input }), expected, JSON.stringify(input))
+  assert.deepEqual(['no-data', 'refetching-stale', 'stale', 'offline', 'fetch-failed', 'stale-data', 'ok'].filter(hidesTimes), ['no-data', 'refetching-stale', 'stale'])
+  assert.deepEqual(['no-data', 'refetching-stale', 'stale', 'offline', 'fetch-failed', 'stale-data', 'ok'].filter(showsBand), ['offline', 'fetch-failed', 'stale-data'])
+})
+
+test('時刻表の正規化: 不正な便を除いて昇順にし、全件が不正なら運休日・特別ダイヤ以外は投げる', t => {
+  t.mock.method(console, 'warn', () => {})
+  const { normalizeTimetable } = loader(createRunner())('src/utils/normalizeTimetable.ts')
+  const sorted = normalizeTimetable(fixtureTimetable('timetable_weekday', ['08:20', 'x', '08:10'], ['08:35']))
+  assert.deepEqual(sorted.routes.campus_to_station.schedule.map(e => e.departure), ['08:10', '08:20'])
+  for (const id of ['timetable_closed', 'timetable_special']) {
+    assert.equal(normalizeTimetable(fixtureTimetable(id, [], [])).id, id)
+  }
+  assert.throws(() => normalizeTimetable(fixtureTimetable('timetable_weekday', ['x'], ['08:35'])), /時刻表データが壊れています/)
+  assert.throws(() => normalizeTimetable(fixtureTimetable('timetable_holiday', [], ['08:35'])), /時刻表データが壊れています/)
+})
+
+test('カレンダーの解決: 特定日の上書きが曜日の規則に勝ち、上書きが無くても曜日の規則へ落ちる', () => {
+  const { resolveCalendar } = loader(createRunner())('src/utils/resolveCalendar.ts')
+  // 2026-10-15 は木曜（4）
+  const rules = { default_rules: { 4: 'timetable_weekday' }, overrides: { '2026-10-15': 'timetable_event_20261015' } }
+  assert.equal(resolveCalendar(rules, dayjs('2026-10-15T07:00')), 'timetable_event_20261015')
+  assert.equal(resolveCalendar({ default_rules: rules.default_rules }, dayjs('2026-10-15T07:00')), 'timetable_weekday')
+  // 曜日の規則も無い日は平日ダイヤ
+  assert.equal(resolveCalendar({ default_rules: {}, overrides: {} }, dayjs('2026-10-16T07:00')), 'timetable_weekday')
+})
+
+test('時刻表フックの日付跨ぎ: 取得が終わる前でも、前日に取った翌日分を今日分にして stale にしない。翌日分と合わない日は stale', async t => {
+  // 10/15（木）は平日、10/16（金）は上書きで休日ダイヤ。前日のうちに翌日分（休日）も取っておく
+  const rules = { default_rules: Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map(day => [day, 'timetable_weekday'])), overrides: { '2026-10-16': 'timetable_holiday' } }
+  const files = {
+    timetable_weekday: fixtureTimetable('timetable_weekday', ['08:10', '08:20'], ['08:35']),
+    timetable_holiday: fixtureTimetable('timetable_holiday', ['09:00'], ['09:30']),
+  }
+  let hang = false
+  globals(t, {
+    localStorage: storage(), navigator: { onLine: true },
+    fetch: async url => {
+      // 日付が変わったあとの取得は返さない（オフラインや遅い回線のまま）
+      if (hang) return new Promise(() => {})
+      if (url.includes('calendar_rules')) return response(rules)
+      const id = url.match(/timetables\/(\w+)\.json/)[1]
+      return response(structuredClone(files[id]))
+    },
+  })
+  /** 10/15 23:59 に今日分と翌日分を取り終えた状態から、日付を next にして描画し直す */
+  async function crossTo(next) {
+    hang = false
+    const runner = createRunner(), { useTimetable } = loader(runner)('src/hooks/useTimetable.ts')
+    let now = dayjs('2026-10-15T23:59')
+    const hook = () => useTimetable(now)
+    runner.flush(hook); await tick()
+    const before = runner.flush()
+    assert.equal(before.timetable.id, 'timetable_weekday')
+    assert.equal(before.tomorrowTimetable.id, 'timetable_holiday')
+    hang = true
+    now = dayjs(next)
+    runner.flush(); await tick()
+    return runner.flush()
+  }
+
+  const nextDay = await crossTo('2026-10-16T00:00')
+  assert.equal(nextDay.stale, false)
+  assert.equal(nextDay.timetable.id, 'timetable_holiday')
+
+  // 翌日分の対象日（10/16）と合わない日（10/17）へ進んだら、前日に取った時刻は出さない
+  const skipped = await crossTo('2026-10-17T00:00')
+  assert.equal(skipped.stale, true)
+})
+
 test('週間カレンダーの再取得失敗はloading行を残さず、再試行できる', async t => {
   const runner = createRunner(), calls = []
   globals(t, { fetch: () => { const pending = deferred(); calls.push(pending); return pending.promise } })
@@ -517,4 +630,31 @@ test('_headers: データ JSON は保存させず、アセットとアイコン�
   assert.match(value('/data/*.json') ?? '', /no-store/)
   assert.match(value('/assets/*') ?? '', /max-age=31536000, immutable/)
   assert.match(value('/icons/*') ?? '', /max-age=86400/)
+})
+
+// キャッシュ名と IndexedDB の名前・版は、ファイルをまたいで文字列だけで結ばれている。
+// push-sw.js は import できず、vite.config.ts や push-sw.js を変えると SW の更新の案内が出るので、ソースを読んで比べる。
+test('ファイルをまたぐ定数（データキャッシュ名、予約ミラーの IndexedDB の名前・ストア・キー・版）が一致する', () => {
+  const source = file => readFileSync(path.join(root, file), 'utf8')
+  /** 1 件だけ一致することを確かめて、その値を返す（取り出せなければ失敗させる） */
+  const only = (file, re) => {
+    const found = [...source(file).matchAll(re)].map(m => m[1])
+    assert.equal(found.length, 1, `${file} から ${re} を 1 件だけ取り出せる（実際: ${JSON.stringify(found)}）`)
+    return found[0]
+  }
+  const dataCache = only('src/hooks/useTimetable.ts', /^const DATA_CACHE = '([^']+)'/gm)
+  assert.equal(only('vite.config.ts', /^\s*cacheName: '([^']+)'/gm), dataCache)
+  assert.equal(only('public/push-sw.js', /^var DATA_CACHE = '([^']+)'/gm), dataCache)
+  for (const name of ['IDB_NAME', 'IDB_STORE', 'IDB_KEY']) {
+    assert.equal(
+      only('public/push-sw.js', new RegExp(`^var ${name} = '([^']+)'`, 'gm')),
+      only('src/utils/pushMirror.ts', new RegExp(`^const ${name} = '([^']+)'`, 'gm')),
+      name,
+    )
+  }
+  assert.equal(
+    only('public/push-sw.js', /indexedDB\.open\(IDB_NAME, (\d+)\)/g),
+    only('src/utils/pushMirror.ts', /^const IDB_VERSION = (\d+)$/gm),
+  )
+  assert.equal(only('src/utils/pushMirror.ts', /indexedDB\.open\(IDB_NAME, (\w+)\)/g), 'IDB_VERSION')
 })

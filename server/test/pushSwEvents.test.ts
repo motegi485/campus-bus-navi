@@ -20,6 +20,8 @@ function load(options: {
   openFails?: boolean
   ledgerWriteFails?: boolean
   show?: (title: string, options: DisplayOptions) => Promise<void>
+  /** self.clients の差し替え（notificationclick 用） */
+  clients?: object
 }) {
   let nowMs = Date.parse(options.now ?? `${DATE_KEY}T08:00:00+09:00`)
   class FixedDate extends Date {
@@ -27,11 +29,12 @@ function load(options: {
     static override now() { return nowMs }
   }
   const show = vi.fn(options.show ?? (async () => undefined))
-  const listeners = new Map<string, (event: { waitUntil: (promise: Promise<unknown>) => void }) => void>()
+  type SwEvent = { waitUntil: (promise: Promise<unknown>) => void; notification?: unknown }
+  const listeners = new Map<string, (event: SwEvent) => void>()
   const self = {
-    addEventListener: (name: string, listener: (event: { waitUntil: (promise: Promise<unknown>) => void }) => void) => listeners.set(name, listener),
+    addEventListener: (name: string, listener: (event: SwEvent) => void) => listeners.set(name, listener),
     registration: { showNotification: show },
-    clients: {},
+    clients: options.clients ?? {},
   }
   const indexedDb = {
     open() {
@@ -84,6 +87,13 @@ function load(options: {
       let lifetime: Promise<unknown> | undefined
       listeners.get('push')!({ waitUntil: promise => { lifetime = promise } })
       return lifetime!
+    },
+    /** 通知を押す。close が呼ばれたかと、waitUntil に渡った処理を返す */
+    click(data?: { url?: string }) {
+      let lifetime: Promise<unknown> | undefined
+      const notification = { data, close: vi.fn() }
+      listeners.get('notificationclick')!({ notification, waitUntil: promise => { lifetime = promise } })
+      return { closed: notification.close, done: lifetime! }
     },
   }
 }
@@ -177,5 +187,28 @@ describe('push イベントの表示履歴', () => {
     await expect(sw.push()).rejects.toThrow('temporary notification failure')
     await sw.push()
     expect(sw.show.mock.calls[2][1]).toMatchObject({ tag: STATION_TAG, renotify: true })
+  })
+})
+
+describe('notificationclick', () => {
+  it('開いている窓があれば前面に出し、新しい窓は開かない', async () => {
+    const focus = vi.fn(async () => undefined)
+    const openWindow = vi.fn()
+    const matchAll = vi.fn(async () => [{ focus }])
+    const sw = load({ data: storage([]), clients: { matchAll, openWindow } })
+    const { closed, done } = sw.click({ url: '/' })
+    await done
+    expect(closed).toHaveBeenCalledOnce()
+    expect(matchAll).toHaveBeenCalledWith({ type: 'window', includeUncontrolled: true })
+    expect(focus).toHaveBeenCalledOnce()
+    expect(openWindow).not.toHaveBeenCalled()
+  })
+
+  it('開いている窓が無ければ、通知の data.url（無ければ /）を新しい窓で開く', async () => {
+    const openWindow = vi.fn(async () => undefined)
+    const sw = load({ data: storage([]), clients: { matchAll: async () => [], openWindow } })
+    await sw.click({ url: '/?from=push' }).done
+    await sw.click(undefined).done
+    expect(openWindow.mock.calls).toEqual([['/?from=push'], ['/']])
   })
 })

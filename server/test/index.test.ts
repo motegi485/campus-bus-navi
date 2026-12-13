@@ -147,6 +147,74 @@ describe('配信 Worker の既存入口を維持する', () => {
     expect(env.statement.bind).toHaveBeenCalledWith('2026-10-15', nowMs, 2000, nowMs - 20 * 60_000)
   })
 
+  /**
+   * Cron から送信 DO への分配。1 つの DO は 40 件まで（サブリクエストの枠を DO ごとに分ける）。
+   * 1 つのバッチが失敗しても残りは送り、そのうえで実行を失敗にする。
+   */
+  describe('送信 DO への分配', () => {
+    const NOW = Date.parse('2026-10-15T17:01:00+09:00')
+    const due = (count: number) => Array.from({ length: count }, (_, i) => ({
+      id: `r${i}`, date_key: '2026-10-15', route: 'station_to_campus', departure: '17:10',
+      lead_minutes: 10, endpoint: `https://fcm.googleapis.com/fcm/send/${i}`,
+    }))
+
+    function staticFiles() {
+      return vi.fn(async (url: string) => new Response(JSON.stringify(
+        url.endsWith('/data/calendar_rules.json')
+          ? { default_rules: Object.fromEntries(['0', '1', '2', '3', '4', '5', '6'].map(d => [d, 'timetable_weekday'])), overrides: {} }
+          : { id: 'timetable_weekday', name: '平日', routes: { station_to_campus: { schedule: [{ departure: '17:10', note: '' }] } } }
+      )))
+    }
+
+    /** DO の名前ごとに、受け取った targets の id を記録し、status を返す */
+    function senders(statusFor: (name: string) => number) {
+      const received = new Map<string, string[]>()
+      const SENDER = {
+        idFromName: vi.fn((name: string) => name),
+        get: vi.fn((name: string) => ({
+          fetch: vi.fn(async (_url: string, init: RequestInit) => {
+            const body = JSON.parse(String(init.body)) as { targets: { id: string }[] }
+            received.set(name, body.targets.map(t => t.id))
+            return new Response('{}', { status: statusFor(name) })
+          }),
+        })),
+      }
+      return { SENDER, received }
+    }
+
+    it('41 件は別の名前の DO 2 つへ 40 件と 1 件に分けて送り、全部成功なら成功で終える', async () => {
+      vi.spyOn(Date, 'now').mockReturnValue(NOW)
+      vi.spyOn(console, 'log').mockImplementation(() => undefined)
+      vi.stubGlobal('fetch', staticFiles())
+      const env = environment()
+      env.statement.all.mockResolvedValue({ results: due(41) } as never)
+      const { SENDER, received } = senders(() => 200)
+
+      await run({ ...env.value, SENDER } as unknown as Env)
+
+      expect([...received.values()].map(ids => ids.length)).toEqual([40, 1])
+      expect(new Set(received.keys()).size).toBe(2)
+      expect([...received.values()].flat()).toEqual(due(41).map(r => r.id))
+    })
+
+    it('1 つのバッチが失敗を返しても、残りのバッチは送り、そのあとで実行を失敗にする', async () => {
+      vi.spyOn(Date, 'now').mockReturnValue(NOW)
+      vi.spyOn(console, 'log').mockImplementation(() => undefined)
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      vi.stubGlobal('fetch', staticFiles())
+      const env = environment()
+      env.statement.all.mockResolvedValue({ results: due(41) } as never)
+      let first: string | undefined
+      const { SENDER, received } = senders(name => {
+        first ??= name
+        return name === first ? 500 : 200
+      })
+
+      await expect(run({ ...env.value, SENDER } as unknown as Env)).rejects.toThrow('1/2 バッチの送信または記録に失敗しました')
+      expect([...received.values()].map(ids => ids.length).sort((a, b) => a - b)).toEqual([1, 40])
+    })
+  })
+
   describe('静的 JSON の取得の打ち切り', () => {
     const due = [{
       id: 'r1', date_key: '2026-10-15', route: 'station_to_campus', departure: '17:10',

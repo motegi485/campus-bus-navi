@@ -153,6 +153,14 @@ describe('parseSubscribeRequest', () => {
     const result = parseSubscribeRequest({ endpoint: 'https://example.com/x', p256dh: 'k', auth: 'a' })
     expect(result).toEqual({ ok: false, error: 'endpoint が不正です' })
   })
+
+  it.each(['p256dh', 'auth'] as const)('%s は 1〜256 文字の文字列だけを受け入れる', key => {
+    const valid = { endpoint: FCM, p256dh: 'k', auth: 'a' }
+    expect(parseSubscribeRequest({ ...valid, [key]: 'x'.repeat(256) }).ok).toBe(true)
+    for (const value of ['x'.repeat(257), '', 1]) {
+      expect(parseSubscribeRequest({ ...valid, [key]: value })).toEqual({ ok: false, error: `${key} が不正です` })
+    }
+  })
 })
 
 describe('parseReminderRequest', () => {
@@ -200,6 +208,12 @@ describe('parseReminderRequest', () => {
     expect(parseReminderRequest({ ...base, leadMinutes: 7 }, TODAY).ok).toBe(false)
     expect(parseReminderRequest({ ...base, departures: ['8:10'] }, TODAY).ok).toBe(false)
     expect(parseReminderRequest({ ...base, departures: 'x' }, TODAY).ok).toBe(false)
+  })
+
+  it('leadMinutes は数値に変換してから許可値と比べ、数値で返す', () => {
+    const result = parseReminderRequest({ ...base, leadMinutes: '15' }, TODAY)
+    expect(result.ok && result.value.leadMinutes).toBe(15)
+    expect(parseReminderRequest({ ...base, leadMinutes: '15分' }, TODAY)).toEqual({ ok: false, error: 'leadMinutes が不正です' })
   })
 
   it('重複した便は畳む', () => {
