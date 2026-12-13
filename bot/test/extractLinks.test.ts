@@ -597,6 +597,30 @@ describe('テスト2: トリップワイヤー', () => {
     )
   })
 
+  // 例外で警告が捨てられるので、原因の手がかりになる 2 種類は件数だけを例外の文に残す
+  it('許可されていない取得先のリンクしか無いときは、その件数を例外の文に入れる', () => {
+    const html =
+      '<html><body><div class="md-box"><p>2026年4月4日 <a href="https://evil.example.com/a.jpg">時刻表はコチラ</a></p></div></body></html>'
+    let message = ''
+    try {
+      extractLinks(html)
+    } catch (error) {
+      message = (error as Error).message
+    }
+    expect(message).toMatch(/時刻表リンクが1件も抽出できませんでした/)
+    expect(message).toContain('取得先が許可されていないため外した時刻表リンクが 1 件あります')
+    expect(message).toContain('ページ構造変更の可能性があります')
+    // 掲載ページ由来の文字列は入れない。1 行のまま
+    expect(message).not.toContain('evil.example.com')
+    expect(message).not.toContain('\n')
+  })
+
+  it('リンク文言が変わった疑いのある行しか無いときは、その件数を例外の文に入れる', () => {
+    const html =
+      '<html><body><div class="md-box"><p>2026年4月4日（土） <a href="https://www.fukuyama-u.ac.jp/a.jpg">ダイヤはこちら</a></p></div></body></html>'
+    expect(() => extractLinks(html)).toThrow(/を含まない画像リンクで、日付のある行が 1 件あります/)
+  })
+
   it('md-box の外にしかリンクが無い場合も例外を投げる', () => {
     const html = `<html><body><div class="other"><p>2026年4月4日 <a href="a.jpg">時刻表はコチラ</a></p></div></body></html>`
     expect(() => extractLinks(html)).toThrow()

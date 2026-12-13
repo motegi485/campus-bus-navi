@@ -344,9 +344,20 @@ export function extractLinks(
 
   // FR-2 の 5: トリップワイヤー
   if (links.length === 0) {
+    // ここまでに集めた警告は、例外で捨てられる。原因の手がかりになる 2 種類だけ、件数を例外の文に残す。
+    // 入れるのは件数と設定値だけ（掲載ページ由来の文字列は入れない。実行ログに 1 行で出すため）
+    const count = (code: string) => warnings.filter((w) => w.code === code).length
+    const notAllowed = count('link_host_not_allowed')
+    const missed = count('possible_missed_link')
     throw new Error(
-      'ページ取得は成功しましたが時刻表リンクが1件も抽出できませんでした。ページ構造変更の可能性があります。セレクタ（' +
-        `${CONFIG.announceBoxSelector}）と抽出条件を確認してください。`,
+      'ページ取得は成功しましたが時刻表リンクが1件も抽出できませんでした。' +
+        (notAllowed > 0
+          ? `取得先が許可されていないため外した時刻表リンクが ${notAllowed} 件あります（allowedImageHostSuffixes と掲載ページのリンク先を確認してください）。`
+          : '') +
+        (missed > 0
+          ? `『${CONFIG.anchorKeyword}』を含まない画像リンクで、日付のある行が ${missed} 件あります（リンク文言の変更の可能性）。`
+          : '') +
+        `ページ構造変更の可能性があります。セレクタ（${CONFIG.announceBoxSelector}）と抽出条件を確認してください。`,
     )
   }
 
