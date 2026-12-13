@@ -300,11 +300,13 @@ export function FullTimetableSheet({
                       disabled={saving}
                       className="w-full rounded-[12px] py-[11px] text-[calc(13px*var(--font-scale))] font-extrabold flex items-center justify-center gap-2"
                       style={{
+                        // 地の --slot-current-fg はダークテーマで明るい色になる。文字は白固定にせず、
+                        // テーマで明暗が入れ替わる --bg-card にする（NextBusCard と同じ 2 色の組み合わせ）
                         background: 'var(--slot-current-fg)',
-                        color: '#fff', border: 'none', cursor: saving ? 'default' : 'pointer',
+                        color: 'var(--bg-card)', border: 'none', cursor: saving ? 'default' : 'pointer',
                       }}
                     >
-                      {/* 塗りつぶしボタンの上なので、中立色ではなくボタンの文字色（白）を継ぐ */}
+                      {/* 塗りつぶしボタンの上なので、中立色ではなくボタンの文字色を継ぐ */}
                       {saving && <Spinner size={13} color="currentColor" />}
                       {saving
                         ? '保存中...'
