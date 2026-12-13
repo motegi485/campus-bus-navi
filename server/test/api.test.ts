@@ -8,6 +8,7 @@ import { onRequestGet as getStatus } from '../../functions/api/status'
 import { onRequestGet as getVapidKey } from '../../functions/api/vapid-key'
 import { MAX_JSON_BODY_BYTES } from '../src/apiRequest'
 import { toJst } from '../src/schedule'
+import { subscriptionId } from '../src/subscription'
 
 const ORIGIN = 'https://app.example.test'
 const ENDPOINT = 'https://fcm.googleapis.com/fcm/send/test-endpoint'
@@ -186,6 +187,26 @@ describe('本文サイズとストリームの境界', () => {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: stream, duplex: 'half',
     } as RequestInit)
     expect((await invoke(subscribe, req)).status).toBe(200)
+  })
+})
+
+// 購読を消す手順は deleteSubscriptionStatements 1 か所にまとめた（2026-12-13 の監査 F136）
+describe.each([
+  ['DELETE /api/subscribe', removeSubscription],
+  ['POST /api/unsubscribe', unsubscribe],
+] as const)('%s は購読の主キーで購読とリマインドを消す', (_name, handler) => {
+  it('2 文を 1 回の batch で実行し、どちらも endpoint の SHA-256 を bind する', async () => {
+    const db = database()
+    const response = await invoke(handler, request(JSON.stringify({ endpoint: ENDPOINT })), db)
+    expect(response.status).toBe(200)
+    expect(db.prepare.mock.calls.map(call => (call as unknown[])[0])).toEqual([
+      'DELETE FROM reminders WHERE subscription_id = ?',
+      'DELETE FROM subscriptions WHERE id = ?',
+    ])
+    const id = await subscriptionId(ENDPOINT)
+    expect(db.statement.bind.mock.calls).toEqual([[id], [id]])
+    expect(db.batch).toHaveBeenCalledOnce()
+    expect((db.batch.mock.calls[0] as unknown[])[0]).toHaveLength(2)
   })
 })
 

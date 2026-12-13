@@ -33,8 +33,11 @@ export interface ReminderRequest {
 
 export type ParseResult<T> = { ok: true; value: T } | { ok: false; error: string }
 
-/** 同じ日に指定できる便の上限。誤操作や悪意で行が増え続けるのを防ぐ */
-export const MAX_DEPARTURES_PER_DAY = 12
+/**
+ * 1 回の保存（= 1 ルート）で指定できる便の上限。誤操作や悪意で行が増え続けるのを防ぐ。
+ * 保存は 1 要求 1 ルートなので、1 日では 2 ルート × この値まで持てる
+ */
+export const MAX_DEPARTURES_PER_ROUTE = 12
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0
@@ -104,7 +107,7 @@ export function parseSubscribeRequest(input: unknown): ParseResult<SubscribeRequ
  * `todayKey` は呼び出し側が求めた JST の当日（"YYYY-MM-DD"）。
  * **当日以外を受理しない**のは、リマインドが当日限りという仕様そのものであると同時に、
  * 無認証 API から未来日を無限に登録して D1 の日次書き込み枠を枯渇させる経路を塞ぐため。
- * 当日だけに閉じると、1 購読が持てる行は「2 ルート × MAX_DEPARTURES_PER_DAY」で頭打ちになる。
+ * 当日だけに閉じると、1 購読が持てる行は「2 ルート × MAX_DEPARTURES_PER_ROUTE」で頭打ちになる。
  */
 export function parseReminderRequest(input: unknown, todayKey: string): ParseResult<ReminderRequest> {
   if (typeof input !== 'object' || input === null) return { ok: false, error: 'リクエストの形式が不正です' }
@@ -128,8 +131,11 @@ export function parseReminderRequest(input: unknown, todayKey: string): ParseRes
   if (!VALID_LEAD_MINUTES.includes(leadMinutes)) return { ok: false, error: 'leadMinutes が不正です' }
 
   if (!Array.isArray(body.departures)) return { ok: false, error: 'departures が不正です' }
-  if (body.departures.length > MAX_DEPARTURES_PER_DAY) {
-    return { ok: false, error: `1 日に指定できる便は ${MAX_DEPARTURES_PER_DAY} 件までです` }
+  if (body.departures.length > MAX_DEPARTURES_PER_ROUTE) {
+    return {
+      ok: false,
+      error: `1 つの方向で通知を設定できる便は ${MAX_DEPARTURES_PER_ROUTE} 件までです。いくつか外してから保存してください`,
+    }
   }
   for (const departure of body.departures) {
     if (parseHHmmToMinutes(departure as string) === null) {
@@ -140,6 +146,30 @@ export function parseReminderRequest(input: unknown, todayKey: string): ParseRes
   const departures = Array.from(new Set(body.departures as string[]))
 
   return { ok: true, value: { endpoint: body.endpoint, dateKey: body.dateKey, route, departures, leadMinutes } }
+}
+
+/**
+ * D1Database のうち、文を作る部分だけ。このモジュールは Cloudflare の大域の型（D1Database など）に
+ * 依存させない（tsconfig.json の「src/ は標準の Web API だけで書く」、timetableSource.ts の AssetFetcher と同じ流儀）。
+ * 総称型 S で、呼び出し側には D1PreparedStatement[] がそのまま返り、テストは素のオブジェクトを型変換なしで渡せる
+ */
+interface StatementFactory<S> {
+  prepare(sql: string): { bind(...values: unknown[]): S }
+}
+
+/**
+ * 購読 1 件と、その端末のリマインドを消す 2 文（db.batch に渡す）。
+ *
+ * 購読を消す入口はすべてこれを使う: 通知オフの 2 経路（functions/api/subscribe.ts の DELETE、
+ * functions/api/unsubscribe.ts）と、送信 DO の失効処理（sender.ts）。入口ごとに書くと
+ * 「預かった情報をすべて削除」の意味がずれる。主キー（id = subscriptionId(endpoint)）で消す。
+ * schema.sql は reminders に ON DELETE CASCADE を宣言しているが、外部キーの強制には頼らない。
+ */
+export function deleteSubscriptionStatements<S>(db: StatementFactory<S>, id: string): S[] {
+  return [
+    db.prepare('DELETE FROM reminders WHERE subscription_id = ?').bind(id),
+    db.prepare('DELETE FROM subscriptions WHERE id = ?').bind(id),
+  ]
 }
 
 /** endpoint から決定的な ID を作る。再購読時に同じ行を上書きするための鍵 */

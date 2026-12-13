@@ -13,7 +13,8 @@ import {
   isValidEndpoint,
   parseReminderRequest,
   parseSubscribeRequest,
-  MAX_DEPARTURES_PER_DAY,
+  MAX_DEPARTURES_PER_ROUTE,
+  deleteSubscriptionStatements,
 } from '../src/subscription.js'
 import { isAllowedPushHost, isIpLiteral } from '../src/pushProviders.js'
 import { notifyAtEpochMs } from '../src/schedule.js'
@@ -181,10 +182,17 @@ describe('parseReminderRequest', () => {
     expect(result).toEqual({ ok: false, error: 'dateKey は実在する "YYYY-MM-DD" でなければなりません' })
   })
 
-  it('1 日に指定できる便数の上限を守る', () => {
-    const departures = Array.from({ length: MAX_DEPARTURES_PER_DAY + 1 }, (_, i) => `0${i % 10}:0${i % 10}`)
-    const result = parseReminderRequest({ ...base, departures }, TODAY)
-    expect(result.ok).toBe(false)
+  // 修正前の文言は「1 日に指定できる便は 12 件まで」で、実際の上限（1 ルート＝1 回の保存につき 12 便）と合わなかった
+  it('1 つの方向（1 回の保存）で指定できる便数の上限を守り、上限を文言で示す', () => {
+    const departures = (count: number) =>
+      Array.from({ length: count }, (_, i) => `${String(6 + i).padStart(2, '0')}:00`)
+    expect(MAX_DEPARTURES_PER_ROUTE).toBe(12)
+    expect(parseReminderRequest({ ...base, departures: departures(MAX_DEPARTURES_PER_ROUTE) }, TODAY).ok).toBe(true)
+    const result = parseReminderRequest({ ...base, departures: departures(MAX_DEPARTURES_PER_ROUTE + 1) }, TODAY)
+    expect(result).toEqual({
+      ok: false,
+      error: '1 つの方向で通知を設定できる便は 12 件までです。いくつか外してから保存してください',
+    })
   })
 
   it('不正な route / leadMinutes / departures を拒否する', () => {
@@ -197,6 +205,18 @@ describe('parseReminderRequest', () => {
   it('重複した便は畳む', () => {
     const result = parseReminderRequest({ ...base, departures: ['08:10', '08:10'] }, TODAY)
     expect(result.ok && result.value.departures).toEqual(['08:10'])
+  })
+})
+
+describe('deleteSubscriptionStatements', () => {
+  it('購読の主キーで、その端末のリマインドと購読を消す 2 文を作る', () => {
+    const made: { sql: string; args: unknown[] }[] = []
+    const db = { prepare: (sql: string) => ({ bind: (...args: unknown[]) => { const s = { sql, args }; made.push(s); return s } }) }
+    expect(deleteSubscriptionStatements(db, 'sub-id')).toEqual([
+      { sql: 'DELETE FROM reminders WHERE subscription_id = ?', args: ['sub-id'] },
+      { sql: 'DELETE FROM subscriptions WHERE id = ?', args: ['sub-id'] },
+    ])
+    expect(made).toHaveLength(2)
   })
 })
 

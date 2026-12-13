@@ -11,6 +11,7 @@
 
 import type { Env } from './index.js'
 import { sendPush, type SendOutcome } from './send.js'
+import { deleteSubscriptionStatements, subscriptionId } from './subscription.js'
 import { VapidSigner } from './vapid.js'
 
 interface SendRequest {
@@ -137,14 +138,11 @@ export class ReminderSender {
         )
       )
     }
-    // 失効は端末そのものが消えた状態。その端末のリマインドも一緒に消す
+    // 失効は端末そのものが消えた状態。その端末のリマインドも一緒に消す。
+    // 購読の id は endpoint の SHA-256 なので、主キーで消せる（endpoint の列には索引が無い）。
+    // 通知オフの 2 経路と同じ手順（deleteSubscriptionStatements）を使う
     for (const endpoint of expiredEndpoints) {
-      statements.push(
-        this.env.DB.prepare(
-          'DELETE FROM reminders WHERE subscription_id IN (SELECT id FROM subscriptions WHERE endpoint = ?)'
-        ).bind(endpoint),
-        this.env.DB.prepare('DELETE FROM subscriptions WHERE endpoint = ?').bind(endpoint)
-      )
+      statements.push(...deleteSubscriptionStatements(this.env.DB, await subscriptionId(endpoint)))
     }
 
     if (statements.length === 0) return true

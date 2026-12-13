@@ -10,9 +10,13 @@
  * **削除の契約は /api/subscribe と同一**にしてある。以前はこちらだけ subscriptions を
  * 消して reminders を残しており、外部キーが強制されない構成では孤児が残りえた。
  * 入口によって「預かった情報をすべて削除」の意味が変わってはいけない。
+ *
+ * 撤去の条件: この入口を呼ぶ版のクライアント（キャッシュに残った古い JS・SW を含む）が
+ * もう使われていないと判断できること。期間はまだ決めていない。消すときは、解除の 2 経路を
+ * 日次上限から外す _middleware.ts の isUnsubscribeRoute と、そのテストも合わせて直す。
  */
 
-import { isValidEndpoint, subscriptionId } from '../../server/src/subscription.js'
+import { deleteSubscriptionStatements, isValidEndpoint, subscriptionId } from '../../server/src/subscription.js'
 import { privateJson as json, readMutationJson } from '../../server/src/apiRequest.js'
 
 interface Env {
@@ -26,13 +30,9 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   if (!isValidEndpoint(endpoint)) return json({ error: 'endpoint が不正です' }, 400)
 
   try {
-    const id = await subscriptionId(endpoint)
     // 外部キーの強制（ON DELETE CASCADE）には頼らず、reminders を明示的に削除する
-    // （/api/subscribe の DELETE と同じ手順）
-    await env.DB.batch([
-      env.DB.prepare('DELETE FROM reminders WHERE subscription_id = ?').bind(id),
-      env.DB.prepare('DELETE FROM subscriptions WHERE id = ?').bind(id),
-    ])
+    // （/api/subscribe の DELETE と同じ手順。deleteSubscriptionStatements）
+    await env.DB.batch(deleteSubscriptionStatements(env.DB, await subscriptionId(endpoint)))
     // 存在しなかった場合も成功として返す。解除は何度呼ばれても同じ結果になるべきで、
     // 「その endpoint が登録されていたか」を外部へ漏らす必要もない
     return json({ ok: true })

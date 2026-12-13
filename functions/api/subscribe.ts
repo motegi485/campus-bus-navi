@@ -11,7 +11,12 @@
  * デプロイ後に /api/vapid-key で確認済み。
  */
 
-import { parseSubscribeRequest, isValidEndpoint, subscriptionId } from '../../server/src/subscription.js'
+import {
+  deleteSubscriptionStatements,
+  isValidEndpoint,
+  parseSubscribeRequest,
+  subscriptionId,
+} from '../../server/src/subscription.js'
 import { privateJson as json, readMutationJson } from '../../server/src/apiRequest.js'
 
 interface Env {
@@ -48,7 +53,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
  * 通知をオフにする。端末の購読と、その端末のリマインドをまとめて消す。
  *
  * schema.sql は reminders に ON DELETE CASCADE を宣言しているが、外部キーの強制には頼らず、
- * 明示的に削除する（残ると配信のたびに無駄な結合が走る）。
+ * 明示的に削除する（残ると配信のたびに無駄な結合が走る）。手順は deleteSubscriptionStatements に
+ * まとめてあり、/api/unsubscribe と送信 DO の失効処理も同じものを使う。
  */
 export const onRequestDelete: PagesFunction<Env> = async ({ request, env }) => {
   const payload = await readMutationJson(request)
@@ -57,11 +63,7 @@ export const onRequestDelete: PagesFunction<Env> = async ({ request, env }) => {
   if (!isValidEndpoint(endpoint)) return json({ error: 'endpoint が不正です' }, 400)
 
   try {
-    const id = await subscriptionId(endpoint)
-    await env.DB.batch([
-      env.DB.prepare('DELETE FROM reminders WHERE subscription_id = ?').bind(id),
-      env.DB.prepare('DELETE FROM subscriptions WHERE id = ?').bind(id),
-    ])
+    await env.DB.batch(deleteSubscriptionStatements(env.DB, await subscriptionId(endpoint)))
     // 存在しなかった場合も成功として返す。解除は何度呼ばれても同じ結果になるべきで、
     // 「その endpoint が登録されていたか」を外部へ漏らす必要もない
     return json({ ok: true })
