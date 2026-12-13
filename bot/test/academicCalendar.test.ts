@@ -106,6 +106,18 @@ describe('学年暦リンクの抽出', () => {
     expect(warnings.map((w) => w.code)).toEqual(['academic_link_year_unknown'])
   })
 
+  // 2026-12-13 の監査の F070: 教務課ページの見出しは「学年暦（令和8 (2026)年度）」の書き方
+  it.each([
+    ['令和9 (2027)年度 学年暦(PDF)'],
+    ['令和9（2027）年度 学年暦(PDF)'],
+    ['令和９（２０２７）年度 学年暦(PDF)'],
+  ])('ファイル名に年度が無くても、リンク文字列「%s」から年度を読む', (text) => {
+    const html = `<a href="/wp-content/uploads/2027/03/gakunenreki.pdf">${text}</a>`
+    const { links, warnings } = extractAcademicCalendarLinks(html, PAGE_URL, '2026-11-02')
+    expect(warnings).toEqual([])
+    expect(links.map((l) => l.fiscalYear)).toEqual(['2027'])
+  })
+
   it('年度を読めないリンクは採らずに warn にする', () => {
     const html = '<a href="/wp-content/uploads/gakunenreki.pdf">学年暦(PDF)</a>'
     const { links, warnings } = extractAcademicCalendarLinks(html, PAGE_URL, '2026-11-02')
@@ -258,6 +270,28 @@ describe('読み取り結果の検証（toAcademicDays）', () => {
       ],
     })
     expect(result).toEqual({ ok: true, days: [{ date: '2026-11-07', kind: '曜日調整日', note: '曜日調整日(火曜日の授業を実施)' }] })
+  })
+
+  // 2026-12-13 の監査の F064: 2 回読み照合は備考の裏付けのある読みで日付を拾うので、
+  // 色だけの読みが先に並んでも、備考の裏付けのある読みを残す（残さないと自動予約から落ちる）
+  it('同じ日付で色だけの読みが先に来ても、備考で裏付けられた読みを残す', () => {
+    const result = toAcademicDays(2026, {
+      fiscal_year: 2026,
+      days: [
+        { month: 11, day: 7, weekday: '土', kind: '授業日', note: '' },
+        { month: 11, day: 7, weekday: '土', kind: '曜日調整日', note: '曜日調整日(火曜日の授業を実施)' },
+        // 裏付けの無い読みどうしは、従来どおり最初の 1 件を残す
+        { month: 11, day: 14, weekday: '土', kind: '授業日', note: '' },
+        { month: 11, day: 14, weekday: '土', kind: '定期試験実施日', note: '' },
+      ],
+    })
+    expect(result).toEqual({
+      ok: true,
+      days: [
+        { date: '2026-11-07', kind: '曜日調整日', note: '曜日調整日(火曜日の授業を実施)' },
+        { date: '2026-11-14', kind: '授業日', note: '' },
+      ],
+    })
   })
 })
 

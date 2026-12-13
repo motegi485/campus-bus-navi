@@ -1,13 +1,14 @@
 /**
  * FR-5: 画像取得。
  * リサイズ版サフィックス（例 `-724x1024`）が付いた URL は原寸を先に試し、非200ならリンク記載 URL に戻す。
+ * 一時的な失敗（ネットワーク層の失敗・5xx）は各候補を 1 回だけ取り直す（fetchWithRetry）。
  * Content-Type が image 以外・10MB 超は needs_review（黙って進めない）。
  * 取得先は CONFIG.allowedImageHostSuffixes に限定する（リダイレクト先も fetchPage 側で検査）。
  */
 
 import { createHash } from 'node:crypto'
 import { CONFIG } from './config.js'
-import { fetchWithTimeout } from './fetchPage.js'
+import { fetchWithRetry } from './fetchPage.js'
 import { checkUrl } from './url.js'
 
 export type ImageResult =
@@ -120,9 +121,9 @@ async function fetchImageInternal(
       if (conditional.lastModified) headers['if-modified-since'] = conditional.lastModified
     }
 
-    let res: Awaited<ReturnType<typeof fetchWithTimeout>>
+    let res: Awaited<ReturnType<typeof fetchWithRetry>>
     try {
-      res = await fetchWithTimeout(url, {
+      res = await fetchWithRetry(url, {
         allowedHostSuffixes: CONFIG.allowedImageHostSuffixes,
         maxBytes: CONFIG.maxImageBytes,
         ...(Object.keys(headers).length > 0 ? { headers } : {}),

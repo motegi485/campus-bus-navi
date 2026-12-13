@@ -7,7 +7,7 @@
 import iconv from 'iconv-lite'
 import { createHash } from 'node:crypto'
 import { CONFIG } from './config.js'
-import { fetchWithTimeout } from './fetchPage.js'
+import { fetchWithTimeout, isTransientFetchError } from './fetchPage.js'
 import { readHolidaysCache } from './files.js'
 import { formatDate, isRealDate, nowIsoJst, parseDate, todayJst } from './time.js'
 import type { Holiday, HolidaysCache, Warning } from './types.js'
@@ -131,7 +131,8 @@ export async function fetchHolidays(today: string = todayJst()): Promise<Holiday
     warnings.push({
       level: 'warn',
       code: 'holiday_csv_network_error',
-      message: `祝日CSVの取得に失敗しました（ネットワークエラー: ${(e as Error).message}）。`,
+      // code は既存のレポート・記録との互換のため変えない。文言は失敗の種類に合わせる（許可外ホスト・サイズ超過なども来る）
+      message: `祝日CSVの取得に失敗しました（${isTransientFetchError(e) ? 'ネットワークエラー: ' : ''}${(e as Error).message}）。`,
       url: CONFIG.holidayCsvUrl,
     })
   }
@@ -184,19 +185,10 @@ export async function fetchHolidays(today: string = todayJst()): Promise<Holiday
       // 取得失敗・HTTP エラー・解釈失敗・健全性検査での不採用のいずれもここへ来る
       message: `祝日CSVを採用できなかったため既存キャッシュ（${cached.fetched_at} 取得・${cached.holidays.length}件）を使用します。`,
     })
-    // 取得失敗が続いても `if (cached)` だけで無期限に古いキャッシュを使い続けてしまうため、
-    // 経過日数と将来カバレッジの両方を見張る（取得経路の恒久障害を見落とさないため）。
-    const ageDays = parseDate(today).diff(parseDate(cached.fetched_at.slice(0, 10)), 'day')
-    if (ageDays > CONFIG.holidayCacheMaxAgeDays) {
-      warnings.push({
-        level: 'warn',
-        code: 'holiday_cache_stale',
-        message:
-          `祝日キャッシュの取得日から ${ageDays} 日経過しています（上限 ${CONFIG.holidayCacheMaxAgeDays} 日）。` +
-          '内閣府CSVの URL 変更や恒久的な取得障害が疑われます。',
-        url: CONFIG.holidayCsvUrl,
-      })
-    }
+    // キャッシュの経過日数は見ない（2026-12-13 の監査の F057）。fetched_at は内容が最後に変わった日で
+    // （CSV は年 1 回ほどしか変わらず、同じ内容なら書き換えない。FR-10 の 2）、内容が変わらないことと
+    // 取得できないことを区別できない。取得の失敗はこの回の warn で毎回知らせ、実害（祝日を平日として
+    // 扱うこと）は将来カバレッジの警告（checkCoverage）が直接見張る。
     checkCoverage(cached.holidays, warnings, today)
     return {
       holidays: cached.holidays,

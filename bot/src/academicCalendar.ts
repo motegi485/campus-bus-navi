@@ -20,7 +20,7 @@
 import * as cheerio from 'cheerio'
 import { createHash } from 'node:crypto'
 import { CONFIG } from './config.js'
-import { fetchWithTimeout } from './fetchPage.js'
+import { fetchWithRetry } from './fetchPage.js'
 import { checkUrl } from './url.js'
 import { dayOfWeek, formatDate, isBefore, isRealDate, parseDate } from './time.js'
 import type { AcademicDay, AcademicDayKind, StateAcademicCalendar, StateFetchCheck, Warning } from './types.js'
@@ -88,8 +88,13 @@ function toHalfWidthDigits(value: string): string {
   return value.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
 }
 
+/**
+ * 文字列に書かれた「20XX年度」の年度を集める。
+ * 「令和8 (2026)年度」「令和8（2026）年度」の形も読む（教務課ページの見出しの書き方。2026-12-13 の監査の F070）。
+ * toHalfWidthDigits は数字しか半角にしないので、閉じ括弧は全角も許す。
+ */
 function yearsIn(value: string): Set<string> {
-  return new Set([...toHalfWidthDigits(value).matchAll(/(20\d{2})\s*年度/g)].map((m) => m[1]!))
+  return new Set([...toHalfWidthDigits(value).matchAll(/(20\d{2})\s*[)）]?\s*年度/g)].map((m) => m[1]!))
 }
 
 /**
@@ -204,14 +209,17 @@ export function looksLikePdf(buffer: Buffer): boolean {
   return buffer.byteLength >= 5 && buffer.subarray(0, 5).toString('latin1') === '%PDF-'
 }
 
-/** PDF を取得する。validators を渡すと条件付き GET にする */
+/**
+ * PDF を取得する。validators を渡すと条件付き GET にする。
+ * 一時的な失敗（ネットワーク層の失敗・5xx）は 1 回だけ取り直す（fetchWithRetry。2026-12-13 の監査の F063）
+ */
 export async function fetchPdf(fetchUrl: string, validators?: { etag?: string; lastModified?: string }): Promise<PdfFetchResult> {
   const headers: Record<string, string> = {}
   if (validators?.etag) headers['if-none-match'] = validators.etag
   if (validators?.lastModified) headers['if-modified-since'] = validators.lastModified
-  let res: Awaited<ReturnType<typeof fetchWithTimeout>>
+  let res: Awaited<ReturnType<typeof fetchWithRetry>>
   try {
-    res = await fetchWithTimeout(fetchUrl, {
+    res = await fetchWithRetry(fetchUrl, {
       allowedHostSuffixes: CONFIG.allowedPageHostSuffixes,
       maxBytes: CONFIG.maxPdfBytes,
       ...(Object.keys(headers).length > 0 ? { headers } : {}),
@@ -390,7 +398,8 @@ export interface RawAcademicCalendar {
  * - 実在日であること・読み取った曜日が実際の曜日と一致すること（月の取り違えの検出）
  * - 読み取った年度がリンクの年度と一致すること
  * - 件数が academicMaxDaysPerYear 以下であること
- * 同じ日付が 2 回出てきたら（備考と色の両方から拾った等）最初の 1 件を残す。
+ * 同じ日付が 2 回出てきたら（備考と色の両方から拾った等）、備考で裏付けられた読み（isRemarkGrounded）を優先し、
+ * どちらも同じなら最初の 1 件を残す（2026-12-13 の監査の F064）。
  */
 export function toAcademicDays(
   fiscalYear: number,
@@ -418,8 +427,13 @@ export function toAcademicDays(
       errors.push(`${label} の種別「${item.kind}」は想定外です`)
       continue
     }
-    if (!byDate.has(date)) {
-      byDate.set(date, { date, kind: item.kind as AcademicDayKind, note: item.note.replace(/\s+/g, ' ').trim() })
+    // 同じ日付の 2 件目は、先の読みが備考の裏付けを持たず、今回の読みが持つときだけ置き換える。
+    // 2 回読み照合（ocr.ts の academicDateKey）は生の読みから備考の裏付けのある日を拾うので、
+    // 色だけの読みを残すと、照合を通った自動予約の日を calendar.ts の isRemarkGrounded で落としてしまう
+    const day: AcademicDay = { date, kind: item.kind as AcademicDayKind, note: item.note.replace(/\s+/g, ' ').trim() }
+    const existing = byDate.get(date)
+    if (!existing || (!isRemarkGrounded(existing) && isRemarkGrounded(day))) {
+      byDate.set(date, day)
     }
   }
   if (errors.length > 0) {

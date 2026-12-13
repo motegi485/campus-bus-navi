@@ -4,7 +4,7 @@
  * ネットワーク・書き込みには一切触れない。
  */
 
-import { describe, it, expect, afterEach, vi } from 'vitest'
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { applySpecials, buildPlan, reconcileEvents, type PlanInput } from '../src/plan.js'
 import { detectChanges, type ChangeDecision } from '../src/detectChanges.js'
 import { CONFIG } from '../src/config.js'
@@ -18,6 +18,16 @@ import type {
   Timetable,
   Warning,
 } from '../src/types.js'
+
+// 画像の取得の取り直し（fetchWithRetry）の待ちを 0 にする（5xx を返すスタブで 30 秒待たないように）
+const mutableConfig = CONFIG as unknown as { pageFetchRetryDelayMs: number }
+const originalRetryDelayMs = CONFIG.pageFetchRetryDelayMs
+beforeEach(() => {
+  mutableConfig.pageFetchRetryDelayMs = 0
+})
+afterEach(() => {
+  mutableConfig.pageFetchRetryDelayMs = originalRetryDelayMs
+})
 
 const TODAY = '2026-08-01'
 const RUN_AT = '2026-08-01T07:00:00+09:00'

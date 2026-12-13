@@ -145,18 +145,34 @@ describe('祝日キャッシュの鮮度と将来カバレッジ（F-020）', ()
     expect(result.warnings.map((w) => w.code)).toContain('holiday_csv_cache_fallback')
   })
 
-  it('キャッシュ取得日から離れすぎていたら stale として警告する', async () => {
+  // 2026-12-13 の監査の F057: fetched_at は内容が最後に変わった日（同じ内容なら書き換えない）なので、
+  // 経過日数では「内容が変わらない」と「取得できない」を区別できない。失敗は毎回の warn で知らせ、
+  // 実害は将来カバレッジの警告が見張る。経過日数だけを理由に恒久障害とは書かない
+  it('取得失敗が続いても毎回 cache_fallback の warn を出し、キャッシュの経過日数だけでは警告を足さない', async () => {
     stubFetchFailure()
-    // 同梱キャッシュの fetched_at は 2026-08-01。上限を大きく超えた日付で実行する
-    const far = '2027-06-01'
-    const result = await fetchHolidays(far)
-    expect(result.warnings.map((w) => w.code)).toContain('holiday_cache_stale')
+    // 同梱キャッシュの fetched_at は 2026-08-01。300 日後でも、収録（2027-11-23 まで）は 120 日先に届く
+    const result = await fetchHolidays('2027-06-01')
+    const codes = result.warnings.map((w) => w.code)
+    expect(codes).toContain('holiday_csv_network_error')
+    expect(codes).toContain('holiday_csv_cache_fallback')
+    expect(codes).not.toContain('holiday_cache_stale')
+    expect(codes).not.toContain('holiday_coverage_short')
+    expect(result.warnings.every((w) => w.level === 'warn')).toBe(true)
   })
 
-  it('取得日から日が浅ければ stale 警告は出さない', async () => {
+  // F069: 例外をすべて「ネットワークエラー」と書かない（code は互換のため同じ）
+  it('取得の例外の文言は、ネットワーク層の失敗のときだけ「ネットワークエラー」と書く', async () => {
     stubFetchFailure()
-    const result = await fetchHolidays('2026-08-10')
-    expect(result.warnings.map((w) => w.code)).not.toContain('holiday_cache_stale')
+    const plain = await fetchHolidays('2026-08-01')
+    const plainMessage = plain.warnings.find((w) => w.code === 'holiday_csv_network_error')?.message
+    expect(plainMessage).toContain('network down')
+    expect(plainMessage).not.toContain('ネットワークエラー')
+
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('fetch failed') }))
+    const network = await fetchHolidays('2026-08-01')
+    expect(network.warnings.find((w) => w.code === 'holiday_csv_network_error')?.message).toContain(
+      'ネットワークエラー: fetch failed',
+    )
   })
 
   it('収録の最終日が近づいたら coverage 警告を出す', async () => {

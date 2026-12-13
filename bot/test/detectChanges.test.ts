@@ -9,7 +9,7 @@
  * （大学サイトへ無断でアクセスしないこと自体が Bot の要件）。
  */
 
-import { describe, it, expect, afterEach, vi } from 'vitest'
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import {
   detectChanges,
   findEventStateKeys,
@@ -19,6 +19,17 @@ import {
 } from '../src/detectChanges.js'
 import { CONFIG } from '../src/config.js'
 import type { ClassifiedLink, State, StateEvent, Warning } from '../src/types.js'
+
+// 一時的な失敗（5xx・fetch failed）の取り直し（fetchWithRetry）の待ちを 0 にする。
+// 画像の取得も 1 回だけ取り直すので、5xx を返すスタブで 30 秒待たないように
+const mutableConfig = CONFIG as unknown as { pageFetchRetryDelayMs: number }
+const originalRetryDelayMs = CONFIG.pageFetchRetryDelayMs
+beforeEach(() => {
+  mutableConfig.pageFetchRetryDelayMs = 0
+})
+afterEach(() => {
+  mutableConfig.pageFetchRetryDelayMs = originalRetryDelayMs
+})
 
 const TODAY = '2026-08-01'
 const URL_A = 'https://www.fukuyama-u.ac.jp/wp-content/uploads/2026/04/R8.jpg'

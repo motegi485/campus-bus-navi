@@ -171,4 +171,56 @@ describe('掲載ページ取得の 1 回だけの再試行（v1.20）', () => {
     await expect(fetchPage(PAGE, { retryDelayMs: 0 })).rejects.toThrow(/上限/)
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
+
+  // 2026-12-13 の監査の F069: 許可外ホスト・リダイレクト超過なども「ネットワークエラー」と書いていた
+  it('許可外ホストへのリダイレクトは再試行せず、文言に「ネットワークエラー」を含めない', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(null, { status: 302, headers: { location: 'https://evil.example.com/' } }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const error = await fetchPage(PAGE, { retryDelayMs: 0 }).catch((e: Error) => e)
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toMatch(/ページ取得に失敗しました: .*許可されていないホスト/)
+    expect((error as Error).message).not.toContain('ネットワークエラー')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('5xx が続いたら、再試行後の HTTP エラーとして失敗する', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => new Response('busy', { status: 503 }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await expect(fetchPage(PAGE, { retryDelayMs: 0 })).rejects.toThrow(/HTTP 503.*再試行後/)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('304 と解釈できないリダイレクト先（2026-12-13 の監査の F074）', () => {
+  const PAGE = `${HOST}/campuslife/student-affairs/attending-school/`
+
+  it('304 はリダイレクトとして扱わず、応答の ETag / Last-Modified を返す（Location が付いていても追わない）', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(null, {
+        status: 304,
+        headers: { etag: '"v2"', 'last-modified': 'Sun, 13 Dec 2026 00:00:00 GMT', location: `${HOST}/other.jpg` },
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const res = await fetchWithTimeout(`${HOST}/a.jpg`, OPTIONS)
+    expect(res.status).toBe(304)
+    expect(res.etag).toBe('"v2"')
+    expect(res.lastModified).toBe('Sun, 13 Dec 2026 00:00:00 GMT')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('解釈できない Location は待たずに失敗する（一時障害として取り直さない）', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      new Response(null, { status: 302, headers: { location: 'https://[bad' } }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(fetchWithTimeout(`${HOST}/a.jpg`, OPTIONS)).rejects.toThrow(/リダイレクト先を解釈できません/)
+    await expect(fetchWithTimeout(`${HOST}/a.jpg`, OPTIONS)).rejects.not.toBeInstanceOf(TypeError)
+    fetchMock.mockClear()
+    await expect(fetchPage(PAGE, { retryDelayMs: 0 })).rejects.toThrow(/リダイレクト先を解釈できません/)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
 })
