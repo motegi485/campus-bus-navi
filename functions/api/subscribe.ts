@@ -47,8 +47,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 /**
  * 通知をオフにする。端末の購読と、その端末のリマインドをまとめて消す。
  *
- * reminders は ON DELETE CASCADE で消えるが、D1 は外部キー制約が既定で無効な
- * 場合があるため明示的に削除する（残ると配信のたびに無駄な結合が走る）。
+ * schema.sql は reminders に ON DELETE CASCADE を宣言しているが、外部キーの強制には頼らず、
+ * 明示的に削除する（残ると配信のたびに無駄な結合が走る）。
  */
 export const onRequestDelete: PagesFunction<Env> = async ({ request, env }) => {
   const payload = await readMutationJson(request)

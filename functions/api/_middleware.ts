@@ -1,5 +1,9 @@
 import { privateJson } from '../../server/src/apiRequest.js'
-import { isRateLimitFailure, normalizeClientIp } from '../../server/src/apiRateLimitPolicy.js'
+import {
+  isRateLimitFailure,
+  normalizeClientIp,
+  type ApiRateLimitDecision as Decision,
+} from '../../server/src/apiRateLimitPolicy.js'
 
 interface Env {
   API_RATE_LIMITER?: {
@@ -9,8 +13,6 @@ interface Env {
     check(ip: string, isMutation: boolean): Promise<unknown>
   }
 }
-
-type Decision = { verdict: 'allow' | 'ip' | 'daily'; retryAfter: number }
 
 function unavailable(): Response {
   const response = privateJson({ error: '現在 API を利用できません。しばらくしてからやり直してください' }, 503)

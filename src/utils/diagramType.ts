@@ -8,10 +8,13 @@ import type { DiagramType } from '../types/timetable'
  *   timetable_special                  → special          (特別ダイヤ。時刻を出さず大学HPへ誘導)
  *   timetable_weekday                  → weekday          (授業日ダイヤ)
  *   timetable_holiday                  → holiday          (休業日ダイヤ)
- *   timetable_vacation_[季節]          → vacation         (長期休暇ダイヤ。平日/休日で分かれない単一表)
- *   timetable_vacation_[季節]_weekday  → vacation_weekday (平日ダイヤ（長期休暇）)
+ *   timetable_vacation_[季節]_weekday  → vacation_weekday (平日ダイヤ（長期休暇）。季節は spring / summer / winter)
  *   timetable_vacation_[季節]_holiday  → vacation_holiday (休日ダイヤ（長期休暇）)
- *   timetable_event_[イベント名]       → event            (イベント日ダイヤ)
+ *   timetable_vacation_[名前]          → vacation         (平日/休日で分かれない単一表。例: timetable_vacation_obon)
+ *   timetable_event_YYYYMMDD           → event            (イベント日ダイヤ。例: timetable_event_20261212)
+ *
+ * Bot が書くのは weekday・holiday・vacation_[季節]_{weekday,holiday}・event_YYYYMMDD だけ
+ * （bot/src/files.ts の書込み許可）。
  *
  * 長期休暇IDは 'vacation' と 'holiday' の両方を含みうるため、
  * 'vacation' を 'holiday' より先に判定する順序が必須。

@@ -1,12 +1,14 @@
 /**
  * push サービスへの送信 1 件分。
  *
- * ここでは**本文を送らない**（ペイロードなし push）。表示内容は受信側の SW が
- * `timetable-data` キャッシュから当日のダイヤを読んで組み立てる。理由は vapid.ts の
- * 冒頭コメントを参照（Workers 無料枠の CPU 10ms/実行に収めるため）。
+ * ここでは**本文を送らない**（ペイロードなし push）。表示内容は受信側の SW が組み立てる。
+ * SW は当日のカレンダーと時刻表をネットワークから取り直し、取れないときだけ
+ * `timetable-data` キャッシュを使う（public/push-sw.js の loadJson）。本文を送らない理由は
+ * vapid.ts の冒頭コメントを参照（Workers 無料枠の CPU 10ms/実行に収めるため）。
  *
  * 呼び出し 1 回 = 外部サブリクエスト 1 回。無料枠は 1 実行あたり 50 なので、
- * 50 件を超えるバッチは Durable Object へ分けて送る（各 DO が自分の 50 枠を持つ）。
+ * Cron は送信対象を件数にかかわらず BATCH_SIZE 件ずつ Durable Object へ渡し、
+ * 各 DO が自分の 50 枠で送る（schedule.ts の splitIntoBatches）。
  */
 
 import { DEFAULT_TTL_SECONDS, VapidSigner } from './vapid.js'

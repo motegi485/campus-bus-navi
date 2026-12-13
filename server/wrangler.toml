@@ -24,7 +24,8 @@ API_MUTATION_RATE_LIMIT_PER_MINUTE = "300"
 API_MUTATION_DAILY_LIMIT = "1300"
 
 # 購読の保存先。Pages Functions（functions/api/）と同じデータベースを指すこと。
-# database_id は `npx wrangler d1 create campus-bus-navi` の出力で置き換える
+# database_id は作成時（`npx wrangler d1 create campus-bus-navi`）の出力。
+# リポジトリ直下の wrangler.toml の [[d1_databases]] と同じ値にする
 [[d1_databases]]
 binding = "DB"
 database_name = "campus-bus-navi"

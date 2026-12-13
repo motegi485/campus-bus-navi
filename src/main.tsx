@@ -11,7 +11,8 @@ import { isIOS, isStandalone } from './utils/platform'
            iOS がレイアウト幅を広げ(1280) ページ全体を縮小描画(scale≈0.64)していた。
     対処 = index.html の viewport メタに「shrink-to-fit=no」を付与（← これが実際の修正本体）。
            <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, shrink-to-fit=no" />
-  このファイル側では --app-height(実高さ) の同期のみを担当する。
+  このファイル側では --app-height(実高さ) の同期、ビューポートの再評価（recoverShortViewport）、
+  待機中の Service Worker の適用を担当する。
   （旧 bp-active 判定は、3タブ構成への改修で PC/横向きも常にモバイル幅相当の
   レイアウトへ統一したため廃止した。）
 */

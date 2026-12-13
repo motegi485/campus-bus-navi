@@ -22,6 +22,7 @@
 import { toJst } from '../../server/src/schedule.js'
 import { privateJson as json } from '../../server/src/apiRequest.js'
 import { checkOperatorToken } from '../../server/src/operatorAuth.js'
+import type { MutationUsage as MutationBudget } from '../../server/src/apiRateLimitPolicy.js'
 
 interface Env {
   DB: D1Database
@@ -31,12 +32,6 @@ interface Env {
   API_RATE_LIMITER?: {
     mutationUsage?(): Promise<unknown>
   }
-}
-
-interface MutationBudget {
-  day: string
-  used: number
-  limit: number
 }
 
 /** 全利用者を合わせた変更系の 1 日の上限に対する、この割合以上で警告する */

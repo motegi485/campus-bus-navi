@@ -13,6 +13,9 @@ Add-Type -AssemblyName System.Drawing
 $ErrorActionPreference = 'Stop'
 
 if (-not (Test-Path $OutDir)) { New-Item -ItemType Directory -Path $OutDir | Out-Null }
+# 絶対パスにしてから使う。.NET の Save は相対パスを PowerShell の現在地ではなく
+# プロセスのカレントディレクトリから解決するため、相対パスのままだと別の場所へ出ることがある
+$OutDir = (Resolve-Path -LiteralPath $OutDir).Path
 $srcPath = (Resolve-Path $Source).Path
 
 # --- 1. 背景の平坦化（R,G,B すべて閾値以上 → 純白） ---

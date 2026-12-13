@@ -30,7 +30,11 @@ export interface ReminderRow {
   leadMinutes: number
 }
 
-/** 選べるリード時間。UI とサーバ側の検証で共有する */
+/**
+ * 選べるリード時間（サーバ側の検証に使う）。
+ * 同じ一覧が、UI（src/hooks/useDepartureReminders.ts の LEAD_OPTIONS）と
+ * 受信側の SW（public/push-sw.js の VALID_LEAD_MINUTES）にも別々に書いてある。変えるときは 3 か所を揃える
+ */
 export const VALID_LEAD_MINUTES = [5, 10, 15, 20]
 
 // ── JST ─────────────────────────────────────────────────────────────────────
@@ -199,8 +203,8 @@ export function selectDue(params: {
  * 送信バッチを分割する。
  *
  * Workers 無料枠は 1 実行あたり外部サブリクエスト 50 件まで。push 送信 1 件が
- * 1 サブリクエストなので、これを超える分は別の実行（Durable Object）へ渡す。
- * 上限ちょうどではなく余裕を持たせる（ダイヤ取得の fetch も同じ枠を消費するため）。
+ * 1 サブリクエストなので、Cron は自分では送らず、送信対象をこの件数ずつ別の実行
+ * （Durable Object）へ渡す。上限ちょうどではなく余裕を持たせた値にしてある。
  */
 export const BATCH_SIZE = 40
 

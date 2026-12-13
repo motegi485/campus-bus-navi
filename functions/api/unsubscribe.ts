@@ -8,7 +8,7 @@
  * 【現行 UI はこの入口を使わない】設定画面のトグルは `DELETE /api/subscribe` を呼ぶ。
  * ここは過去のクライアントが残っている場合に備えて公開したままにしてあるが、
  * **削除の契約は /api/subscribe と同一**にしてある。以前はこちらだけ subscriptions を
- * 消して reminders を残しており、D1 の外部キーが既定で無効な構成では孤児が残った。
+ * 消して reminders を残しており、外部キーが強制されない構成では孤児が残りえた。
  * 入口によって「預かった情報をすべて削除」の意味が変わってはいけない。
  */
 
@@ -27,8 +27,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
   try {
     const id = await subscriptionId(endpoint)
-    // reminders は ON DELETE CASCADE で消えるが、D1 は外部キー制約が既定で無効な
-    // 場合があるため明示的に削除する（/api/subscribe の DELETE と同じ手順）
+    // 外部キーの強制（ON DELETE CASCADE）には頼らず、reminders を明示的に削除する
+    // （/api/subscribe の DELETE と同じ手順）
     await env.DB.batch([
       env.DB.prepare('DELETE FROM reminders WHERE subscription_id = ?').bind(id),
       env.DB.prepare('DELETE FROM subscriptions WHERE id = ?').bind(id),
