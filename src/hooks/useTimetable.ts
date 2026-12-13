@@ -3,6 +3,7 @@ import dayjs from 'dayjs'
 import type { CalendarRules, Timetable } from '../types/timetable'
 import { resolveCalendar } from '../utils/resolveCalendar'
 import { normalizeTimetable } from '../utils/normalizeTimetable'
+import { fetchData } from '../utils/fetchData'
 
 /**
  * SW のランタイムキャッシュ名。vite.config.ts の
@@ -124,16 +125,20 @@ async function syncCanonical(path: string, bustedUrl: string, res: Response): Pr
 /**
  * キャッシュバスター付きフェッチ
  * CDN・SW両方のキャッシュを回避するため ?t=timestamp を付与
+ * タイムアウトと、JSON として読めない応答の扱いは fetchData が担う。
  */
 async function fetchJSON<T>(path: string, bustCache = false): Promise<FetchResult<T>> {
   const url = bustCache ? `${path}?t=${Date.now()}` : path
-  const res = await fetch(url, bustCache ? { cache: 'reload' } : undefined)
-  if (!res.ok) throw new Error(`${path} の取得に失敗しました (${res.status})`)
-  // 本文を読む前に clone すること（res.json() が本文を消費するため）
-  if (bustCache) void syncCanonical(path, url, res.clone())
-  const raw = res.headers.get('date')
+  const { data, headers, copy } = await fetchData<T>(url, {
+    label: path,
+    init: bustCache ? { cache: 'reload' } : undefined,
+    keepCopy: bustCache,
+  })
+  // 書き戻すのは JSON として読めた応答だけ。SPA のフォールバックで返る index.html を
+  // 素の URL のキャッシュへ書き込まない
+  if (copy) void syncCanonical(path, url, copy)
+  const raw = headers.get('date')
   const parsed = raw ? Date.parse(raw) : NaN
-  const data = (await res.json()) as T
   return { data, serverTime: Number.isFinite(parsed) ? parsed : null }
 }
 
@@ -168,7 +173,8 @@ export function useTimetable(now: dayjs.Dayjs): UseTimetableResult {
     const seq = ++seqRef.current
     if (!hasDataRef.current) setLoading(true)
     else setRefetching(true)
-    setError(null)
+    // error はここでは消さない。成功したときにだけ消す（再取得のあいだも前回の失敗の
+    // 帯を出したままにし、失敗が続くときに帯が消えてはまた出るのを避ける）
     try {
       const rules = await fetchJSON<CalendarRules>('/data/calendar_rules.json', bustCache)
       const current = nowRef.current
@@ -199,6 +205,7 @@ export function useTimetable(now: dayjs.Dayjs): UseTimetableResult {
         // 参照されるだけで、内容は同一のオブジェクトで問題ない
         tomorrowTimetable: sameId ? todayTimetable : tomorrowFetched,
       })
+      setError(null)
       // 鮮度はカレンダーと本日分本文の古い方。null は「取得できたとは言えない」の意味なので
       // その場合は前回値を維持する（オフラインでキャッシュから読めただけ、など）
       const resolved = resolveFetchedAt(rules.serverTime, todayRes.serverTime)

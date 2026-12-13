@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import type { NewsItem } from '../types/timetable'
+import { fetchData } from '../utils/fetchData'
 
 const READ_IDS_KEY = 'campusBusNaviNewsReadIds'
 
@@ -51,10 +52,11 @@ export function useNews(): UseNewsResult {
     setLoading(true)
     setError(null)
     try {
-      const res = await fetch('/data/news.json')
-      if (!res.ok) throw new Error('news.json の取得に失敗しました')
-      const data: NewsItem[] = await res.json()
-      if (isCurrent()) setNews(data)
+      const { data } = await fetchData<unknown>('/data/news.json')
+      // 配列でないと App の news.some(...) が投げて画面ごと落ちる。項目ごとの形は
+      // 検証器（scripts/validate-data.mjs）が保証しているので、ここでは配列かだけを見る
+      if (!Array.isArray(data)) throw new Error('/data/news.json の形式が正しくありません')
+      if (isCurrent()) setNews(data as NewsItem[])
     } catch (e) {
       if (isCurrent()) setError(e instanceof Error ? e.message : 'エラーが発生しました')
     } finally {

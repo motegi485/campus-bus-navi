@@ -17,23 +17,18 @@ export function useJSTClock(): dayjs.Dayjs {
 
   useEffect(() => {
     let timeoutId: ReturnType<typeof setTimeout>
-    let intervalId: ReturnType<typeof setInterval>
 
-    // タイマーを現在時刻の秒数に合わせて正確に仕掛け直す関数
+    // 次の分の境界（00 秒）にタイマーを仕掛ける。setInterval は使わず、発火のたびに
+    // 境界を計算し直す（間隔の積み重ねでずれていかないように。ミリ秒も含めて合わせる）。
+    // JST と UTC の差は時間の単位なので、エポックの分の境界は JST の分の境界と一致する。
+    // 少し早く発火して同じ分に 2 回 setNow しても害は無い
     const syncTimer = () => {
       // 念のためセット済みのタイマーをクリア
       clearTimeout(timeoutId)
-      clearInterval(intervalId)
-
-      const msUntilNextMinute = (60 - new Date().getSeconds()) * 1000
-
-      // 次の00秒の瞬間に1回更新し、その後1分おきのインターバルを開始
       timeoutId = setTimeout(() => {
         setNow(dayjs().tz(JST))
-        intervalId = setInterval(() => {
-          setNow(dayjs().tz(JST))
-        }, 60_000)
-      }, msUntilNextMinute)
+        syncTimer()
+      }, 60_000 - (Date.now() % 60_000))
     }
 
     // 1. 初回マウント時にタイマーを同期してスタート
@@ -52,7 +47,6 @@ export function useJSTClock(): dayjs.Dayjs {
 
     return () => {
       clearTimeout(timeoutId)
-      clearInterval(intervalId)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
   }, [])

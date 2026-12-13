@@ -3,6 +3,7 @@ import dayjs from 'dayjs'
 import type { CalendarRules, Timetable, DiagramType } from '../types/timetable'
 import { resolveCalendar } from '../utils/resolveCalendar'
 import { normalizeTimetable } from '../utils/normalizeTimetable'
+import { fetchData } from '../utils/fetchData'
 import { resolveDiagramType } from '../components/DayBadge'
 
 /** 週間ダイヤの 1 日分 */
@@ -82,11 +83,7 @@ export function useWeekTimetables(
     // 古い loading 行だけが残り、本文 effect が再開されない状態も防ぐ。
     setDays([])
     try {
-      const res = await fetch('/data/calendar_rules.json')
-      if (!res.ok) {
-        throw new Error(`/data/calendar_rules.json の取得に失敗しました (${res.status})`)
-      }
-      const rules = (await res.json()) as CalendarRules
+      const { data: rules } = await fetchData<CalendarRules>('/data/calendar_rules.json')
       if (seq !== seqRef.current) return // より新しい取得が始まっている
 
       const base = startRef.current
@@ -140,9 +137,8 @@ export function useWeekTimetables(
     void Promise.all(
       uniqueIds.map(async (id): Promise<readonly [string, Timetable | null]> => {
         try {
-          const r = await fetch(`/data/timetables/${id}.json`)
-          if (!r.ok) throw new Error(String(r.status))
-          return [id, normalizeTimetable((await r.json()) as Timetable)] as const
+          const { data } = await fetchData<Timetable>(`/data/timetables/${id}.json`)
+          return [id, normalizeTimetable(data)] as const
         } catch {
           return [id, null] as const
         }
