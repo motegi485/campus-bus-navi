@@ -373,7 +373,7 @@ describe('【v1.21】自動で予約してよい日（isRemarkGrounded）', () =
   })
 })
 
-describe('カレンダーの優先順位（FR-9 の 3b\' 学年暦）', () => {
+describe('カレンダーの優先順位（FR-9 の 3c\' 学年暦）', () => {
   const TODAY = '2026-11-02'
   // 備考は、曜日調整日・授業予備日なら実データと同じく種別の語を含め（自動で予約する日）、
   // それ以外（色だけで判断した授業日・定期試験実施日）は空にする。note を渡せば上書きする
@@ -464,6 +464,15 @@ describe('カレンダーの優先順位（FR-9 の 3b\' 学年暦）', () => {
       failedEventDates: ['2026-11-07'],
     })
     expect(result.nextOverrides['2026-11-07']).toBe('timetable_special')
+    expect(result.warnings.filter((w) => w.code === 'academic_vacation_conflict')).toEqual([])
+  })
+
+  it('【v1.26】取り込めなかった長期休暇の期間と重なれば、特別ダイヤを優先する（食い違いの info は出さない）', () => {
+    const result = run([{ date: '2026-12-26' }], {
+      failedVacations: { winter: { start: '2026-12-22', end: '2027-01-04' } },
+    })
+    expect(result.nextOverrides['2026-12-26']).toBe('timetable_special')
+    expect(result.managed.academic).toEqual({})
     expect(result.warnings.filter((w) => w.code === 'academic_vacation_conflict')).toEqual([])
   })
 

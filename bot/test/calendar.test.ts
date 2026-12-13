@@ -604,3 +604,131 @@ describe('テスト6c: 取り込めなかったイベント日の特別ダイヤ
     expect(result.suppressed['2026-09-21']).toBe('timetable_event_20260921')
   })
 })
+
+/**
+ * FR-9【v1.26】: 掲示はあるのに取り込めなかった長期休暇（failedVacations）。
+ * 長期休暇の段（イベントより下）で、掲示の期間を長期休暇ダイヤの代わりに timetable_special にする。
+ * その季節では、前に取り込んだ期間・時刻は張らない。
+ */
+describe('取り込めなかった長期休暇の特別ダイヤ（failedVacations）', () => {
+  /** 9/21（敬老の日・月）に取り込めた event があり、前に取り込んだ夏季休業が 9/1〜9/23 */
+  const stateWithEventAndVacation: State = {
+    version: 1,
+    events: {
+      '2026-09-21': { url: 'u', sha256: 's', label: 'OC', dates: ['2026-09-21'], derived: ['timetable_event_20260921'], processed_at: 'x' },
+    },
+    vacations: {
+      summer: { url: 'u', sha256: 's', period: { start: '2026-09-01', end: '2026-09-23' }, derived: [], processed_at: 'x' },
+    },
+  }
+  const vacationIds = (overrides: Record<string, string>) =>
+    Object.values(overrides).filter((id) => id.startsWith('timetable_vacation_'))
+
+  it('記録の無い季節（初めての掲示）が失敗したら、掲示の期間を特別ダイヤにする', () => {
+    const result = run({ failedVacations: { summer: { start: '2026-08-17', end: '2026-08-23' } } })
+    const dates = ['2026-08-17', '2026-08-18', '2026-08-19', '2026-08-20', '2026-08-21', '2026-08-22', '2026-08-23']
+    for (const date of dates) {
+      expect(result.nextOverrides[date], date).toBe('timetable_special')
+      expect(result.managed.special[date], date).toBe('timetable_special')
+    }
+    expect(result.nextOverrides['2026-08-16']).toBeUndefined()
+    expect(result.nextOverrides['2026-08-24']).toBeUndefined()
+    expect(result.managed.vacation).toEqual({})
+    expect(result.failedVacationDates).toEqual({ summer: dates })
+    expect(result.warnings.filter((w) => w.code.startsWith('vacation_period_'))).toEqual([])
+  })
+
+  it('記録のある季節が失敗したら、前に取り込んだ長期休暇ダイヤはどの日にも張らない', () => {
+    // 掲示の期間が 9/5〜9/20 に変わって読めなかった。古い期間（9/1〜9/23）にだけ含まれる日にも古い時刻を出さない
+    const result = run({
+      state: stateWithEventAndVacation,
+      failedVacations: { summer: { start: '2026-09-05', end: '2026-09-20' } },
+    })
+    expect(vacationIds(result.nextOverrides)).toEqual([])
+    expect(result.managed.vacation).toEqual({})
+    expect(result.nextOverrides['2026-09-05']).toBe('timetable_special')
+    expect(result.nextOverrides['2026-09-20']).toBe('timetable_special')
+    // 新しい期間の外: 平日は何も張らず（曜日の既定）、祝日は祝日 baseline
+    expect(result.nextOverrides['2026-09-02']).toBeUndefined()
+    expect(result.nextOverrides['2026-09-22']).toBe('timetable_holiday')
+  })
+
+  it('人が特別ダイヤを消した日にも、前に取り込んだ長期休暇ダイヤは張らない', () => {
+    // put() は「消したのが special なら special 以外は通す」ので、記録の期間を張ると古い時刻が出る
+    const result = run({
+      state: stateWithEventAndVacation,
+      prevSuppressed: { '2026-09-10': 'timetable_special' },
+      failedVacations: { summer: { start: '2026-09-01', end: '2026-09-23' } },
+    })
+    expect(result.nextOverrides['2026-09-10']).toBeUndefined()
+    expect(result.nextOverrides['2026-09-11']).toBe('timetable_special')
+    expect(vacationIds(result.nextOverrides)).toEqual([])
+  })
+
+  it('期間の中の取り込めたイベントはイベントのまま。祝日より上', () => {
+    const result = run({
+      state: stateWithEventAndVacation,
+      failedVacations: { summer: { start: '2026-09-01', end: '2026-09-23' } },
+    })
+    expect(result.nextOverrides['2026-09-21']).toBe('timetable_event_20260921')
+    expect(result.managed.event['2026-09-21']).toBe('timetable_event_20260921')
+    // 9/22・9/23 は祝日。祝日 baseline より先に特別ダイヤが入る
+    expect(result.nextOverrides['2026-09-22']).toBe('timetable_special')
+    expect(result.managed.holiday['2026-09-22']).toBeUndefined()
+    // 張ろうとした日にはイベントの日も含む（張れたかは nextOverrides で分かる）
+    expect(result.failedVacationDates.summer).toContain('2026-09-21')
+    expect(result.failedVacationDates.summer).toHaveLength(23)
+  })
+
+  it.each([
+    ['終了日なし', { start: '2026-09-05' }],
+    ['逆転', { start: '2026-09-20', end: '2026-09-05' }],
+    ['93 日', { start: '2026-08-17', end: '2026-11-17' }],
+  ])('掲示の期間が使えない（%s）ときは保護せず、記録の期間でこれまでどおり張る', (_label, period) => {
+    const baseline = run({ state: stateWithEventAndVacation })
+    const result = run({ state: stateWithEventAndVacation, failedVacations: { summer: period } })
+    expect(result.nextOverrides).toEqual(baseline.nextOverrides)
+    expect(result.managed).toEqual(baseline.managed)
+    expect(result.warnings).toEqual(baseline.warnings)
+    expect(result.failedVacationDates).toEqual({})
+    // 記録の期間の長期休暇ダイヤが出ている
+    expect(result.nextOverrides['2026-09-10']).toBe('timetable_vacation_summer_weekday')
+  })
+
+  it('手動キーのある日は手動が勝つ', () => {
+    const liveOverrides = { ...liveRules.overrides, '2026-09-10': 'timetable_weekday' }
+    const result = run({ liveOverrides, failedVacations: { summer: { start: '2026-09-09', end: '2026-09-11' } } })
+    expect(result.nextOverrides['2026-09-09']).toBe('timetable_special')
+    expect(result.nextOverrides['2026-09-10']).toBe('timetable_weekday')
+    expect(result.managed.special['2026-09-10']).toBeUndefined()
+  })
+
+  it('過去日には張らない。期間がすべて過ぎた掲示は、張ろうとした日が空になる', () => {
+    // TODAY = 2026-08-01
+    const partial = run({ failedVacations: { summer: { start: '2026-07-30', end: '2026-08-02' } } })
+    expect(partial.nextOverrides['2026-07-30']).toBeUndefined()
+    expect(partial.failedVacationDates).toEqual({ summer: ['2026-08-01', '2026-08-02'] })
+
+    const past = run({ failedVacations: { summer: { start: '2026-07-01', end: '2026-07-10' } } })
+    expect(past.failedVacationDates).toEqual({ summer: [] })
+    expect(past.managed.special).toEqual({})
+  })
+
+  it('翌日に取り込めたら、特別ダイヤは長期休暇ダイヤに置き換わる（改ざんの警告は出ない）', () => {
+    const failedRun = run({ failedVacations: { summer: { start: '2026-08-17', end: '2026-08-19' } } })
+    const result = run({
+      liveOverrides: failedRun.nextOverrides,
+      prevManaged: failedRun.managed,
+      state: {
+        version: 1,
+        vacations: {
+          summer: { url: 'u', sha256: 's', period: { start: '2026-08-17', end: '2026-08-19' }, derived: [], processed_at: 'x' },
+        },
+      },
+    })
+    expect(result.nextOverrides['2026-08-17']).toBe('timetable_vacation_summer_weekday')
+    expect(result.managed.special).toEqual({})
+    expect(result.warnings.filter((w) => w.code.startsWith('managed_override_'))).toEqual([])
+    expect(result.suppressed).toEqual({})
+  })
+})

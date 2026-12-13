@@ -389,6 +389,15 @@ async function main(): Promise<void> {
       retry: f.retry,
       reason: f.reason,
     })),
+    failedVacations: planned.failedVacations.map((f) => ({
+      season: f.season,
+      line: f.line,
+      period: f.period,
+      dates: f.dates,
+      specialDates: f.specialDates,
+      retry: f.retry,
+      reason: f.reason,
+    })),
     academic: {
       decisions: academicDecisions.map((d) => ({ fiscalYear: d.fiscalYear, action: d.action, url: d.link.url, reason: d.reason })),
       reports: planned.academicReports,
@@ -460,6 +469,7 @@ async function main(): Promise<void> {
     validationFailures: planned.validationFailures,
     links: classified,
     failedEvents: planned.failedEvents,
+    failedVacations: planned.failedVacations,
     academicReports: planned.academicReports,
   })
   writeTextFile(CONFIG.reportPath, body)

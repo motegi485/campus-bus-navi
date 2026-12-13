@@ -29,6 +29,7 @@ import type {
   Holiday,
   Intermediate,
   RejectedImage,
+  Season,
   State,
   StateEvent,
   StateSpecial,
@@ -106,6 +107,25 @@ export interface FailedEvent {
   specialDates: string[]
 }
 
+/**
+ * 掲示はあるのに取り込めなかった長期休暇（FR-9【v1.26】）。
+ * 掲示の期間の今日以降の日を、長期休暇ダイヤの代わりに特別ダイヤにする。イベントと同じく
+ * state には保存せず、毎回の決定から求め直す。
+ */
+export interface FailedVacation {
+  season: Season
+  url: string
+  line: string
+  /** 掲示の期間（張れる期間かどうかは calendar.ts が検査済み） */
+  period: { start: string; end: string }
+  /** 期間のうち今日以降の日（特別ダイヤを張ろうとした日） */
+  dates: string[]
+  reason: string
+  retry: boolean
+  /** 実際に特別ダイヤの override になった日（イベント・手動 override・人の削除がある日は含まない） */
+  specialDates: string[]
+}
+
 export interface PlanOutput {
   filePlans: FilePlan[]
   calendar: CalendarResult
@@ -114,6 +134,8 @@ export interface PlanOutput {
   warnings: Warning[]
   /** 取り込めなかったイベント（通知メールに特別ダイヤにした日として載せる） */
   failedEvents: FailedEvent[]
+  /** 取り込めなかった長期休暇（同じ節に、特別ダイヤにした期間として載せる） */
+  failedVacations: FailedVacation[]
   /** 学年暦の取り込み内容が変わった年度（通知メールに予約した日として載せる） */
   academicReports: AcademicReport[]
 }
@@ -445,15 +467,32 @@ export function buildPlan(input: PlanInput): PlanOutput {
     extractionHealthy: input.extractionHealthy ?? true,
   })
 
-  // 掲示はあるのに取り込めなかったイベント（FR-9【v1.16】）。
+  // 掲示はあるのに取り込めなかったイベント（FR-9【v1.16】）と長期休暇（【v1.26】）。
   //   - OCR に回したのに成功しなかった（OCR 失敗・上限・締切・未実施・組み立て/検証失敗）
   //   - 画像を取得できなかった・取得の予算切れ・内容を理由に拒否済み（failure 付きの skip）
   // 全日過去の skip は failure を持たないので含まれない
   const failedEvents: FailedEvent[] = []
+  /** 取り込めなかった長期休暇（季節 → 決定）と、その掲示の期間。特別ダイヤにできたかは calculateOverrides のあとで決まる */
+  const failedVacationDecisions = new Map<Season, ChangeDecision>()
+  const failedVacationPeriods: Partial<Record<Season, { start: string; end?: string }>> = {}
+  const failureDetail = (d: ChangeDecision) => ({
+    reason:
+      failureReasons.get(d.key) ?? (d.action === 'ocr' ? 'OCR を実施していません（SKIP_OCR・鍵なし等）。' : d.reason),
+    // 拒否記録がある掲示は、今回が取得失敗でも、回復後は内容が変わるまで読み直さない
+    retry:
+      !newlyRejected.has(d.link.url) &&
+      input.state.rejected_images?.[d.link.url] === undefined &&
+      (d.failure?.retry ?? true),
+  })
   for (const d of input.decisions) {
-    if (d.link.kind !== 'event') continue
     const failed = (d.action === 'ocr' && !succeeded.has(d.key)) || (d.action === 'skip' && d.failure !== undefined)
     if (!failed) continue
+    if (d.link.kind === 'vacation' && d.link.season && d.link.start) {
+      failedVacationDecisions.set(d.link.season, d)
+      failedVacationPeriods[d.link.season] = { start: d.link.start, ...(d.link.end ? { end: d.link.end } : {}) }
+      continue
+    }
+    if (d.link.kind !== 'event') continue
     // 手置きファイルの日は下の manualDates が扱う（取り込み失敗としては数えない）
     const dates = (d.link.dates ?? []).filter((date) => !isBefore(date, input.today) && !manualDates.has(date))
     if (dates.length === 0) continue
@@ -462,14 +501,7 @@ export function buildPlan(input: PlanInput): PlanOutput {
       url: d.link.url,
       line: d.link.normalizedLine,
       dates,
-      reason:
-        failureReasons.get(d.key) ??
-        (d.action === 'ocr' ? 'OCR を実施していません（SKIP_OCR・鍵なし等）。' : d.reason),
-      // 拒否記録がある掲示は、今回が取得失敗でも、回復後は内容が変わるまで読み直さない
-      retry:
-        !newlyRejected.has(d.link.url) &&
-        input.state.rejected_images?.[d.link.url] === undefined &&
-        (d.failure?.retry ?? true),
+      ...failureDetail(d),
       specialDates: [],
     })
   }
@@ -536,6 +568,7 @@ export function buildPlan(input: PlanInput): PlanOutput {
     today: input.today,
     retiredEventIds,
     failedEventDates: [...failedEvents.flatMap((f) => f.dates), ...manualSpecialDates],
+    failedVacations: failedVacationPeriods,
     timetableExists: (id) => plannedWrites.has(`${id}.json`) || timetableExists(`${id}.json`),
   })
   warnings.push(...calendar.warnings)
@@ -571,6 +604,51 @@ export function buildPlan(input: PlanInput): PlanOutput {
     }
   }
 
+  // 取り込めなかった長期休暇。掲示の期間が使えなかった季節（終了日なし・逆転・長すぎる）と、
+  // 期間が過ぎた掲示は、calendar.failedVacationDates に日が無いので載らない（保護しない）
+  const failedVacations: FailedVacation[] = []
+  for (const [season, d] of failedVacationDecisions) {
+    const dates = calendar.failedVacationDates[season] ?? []
+    const { start, end } = d.link
+    if (dates.length === 0 || !start || !end) continue
+    const failed: FailedVacation = {
+      season,
+      url: d.link.url,
+      line: d.link.normalizedLine,
+      period: { start, end },
+      dates,
+      ...failureDetail(d),
+      specialDates: dates.filter((date) => calendar.nextOverrides[date] === CONFIG.specialTimetableId),
+    }
+    failedVacations.push(failed)
+    const span = `${start}〜${end} の今日以降 ${dates.length} 日`
+    const rest = dates.length - failed.specialDates.length
+    if (failed.specialDates.length > 0) {
+      warnings.push({
+        level: 'warn',
+        code: 'vacation_failed_special',
+        message:
+          `長期休暇（${season}）の時刻表を取り込めなかったため、${span}のうち ${failed.specialDates.length} 日を特別ダイヤにしました` +
+          '（アプリは発車時刻を出さず大学ホームページへ誘導します）。' +
+          (rest > 0 ? `残りの ${rest} 日は、イベント・手動 override・人が削除した日付のため、特別ダイヤにしていません。` : '') +
+          (failed.retry
+            ? '翌日以降の実行で読み取りを再試行し、成功すれば長期休暇ダイヤに置き換わります。'
+            : '画像の内容が変わるまで読み直しません。必要なら手動で override と時刻表を設定してください。') +
+          `理由: ${failed.reason}「${failed.line}」`,
+        url: failed.url,
+      })
+    } else {
+      warnings.push({
+        level: 'info',
+        code: 'vacation_failed_not_special',
+        message:
+          `長期休暇（${season}）の時刻表を取り込めませんでしたが、${span}は、イベント・手動 override・人が削除した日付のため、` +
+          `特別ダイヤにしていません「${failed.line}」。`,
+        url: failed.url,
+      })
+    }
+  }
+
   nextState.managed_overrides = calendar.managed
   if (Object.keys(calendar.suppressed).length > 0) nextState.suppressed_overrides = calendar.suppressed
   else delete nextState.suppressed_overrides
@@ -583,7 +661,7 @@ export function buildPlan(input: PlanInput): PlanOutput {
     describeAcademicUpdate(update, calendar, input.holidays, input.today),
   )
 
-  return { filePlans, calendar, nextState, validationFailures, warnings, failedEvents, academicReports }
+  return { filePlans, calendar, nextState, validationFailures, warnings, failedEvents, failedVacations, academicReports }
 }
 
 /**

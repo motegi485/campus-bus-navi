@@ -602,6 +602,14 @@ describe('前回の特別ダイヤの維持（Codex FN-20260912-01）', () => {
     expect(planned.warnings).toContainEqual(
       expect.objectContaining({ code: 'special_kept_unreplaced', level: 'warn', url: SPECIAL_URL }),
     )
+    // 【v1.26】取り込めなかった長期休暇としても数える。同じ期間について警告は 2 件出る（どちらも事実）
+    expect(planned.warnings).toContainEqual(
+      expect.objectContaining({ code: 'vacation_failed_special', level: 'warn', url: SPECIAL_URL }),
+    )
+    expect(planned.failedVacations).toMatchObject([{ season: 'summer', period: { start: START, end: END } }])
+    expect(planned.failedVacations[0]!.specialDates).toHaveLength(9)
+    // 管理キーは前回と同じ 9 日のまま（付け外しが起きない）
+    expect(planned.calendar.managed.special).toEqual(stateWithSpecial().managed_overrides!.special)
   })
 
   it('別分類になった掲示の取り込みに成功したら、特別ダイヤは有効なデータに置き換わる', () => {
@@ -632,6 +640,9 @@ describe('前回の特別ダイヤの維持（Codex FN-20260912-01）', () => {
     expect(planned.nextState.specials![START]).toBeDefined()
     expect(planned.calendar.nextOverrides['2026-08-10']).toBe('timetable_special')
     expect(planned.warnings.map((w) => w.code)).toContain('special_kept_unreplaced')
+    // 失敗の理由が付いていない見送りは、取り込みの失敗とは数えない（【v1.26】）
+    expect(planned.failedVacations).toEqual([])
+    expect(planned.warnings.map((w) => w.code)).not.toContain('vacation_failed_special')
   })
 
   it('リンクを 1 件も抽出できなかった回は、掲示の有無を判定せず維持する（info）', () => {
@@ -678,6 +689,12 @@ describe('前回の特別ダイヤの維持（Codex FN-20260912-01）', () => {
       presentUrls: new Set([SPECIAL_URL]),
     })
     expect(planned.nextState.specials).toBeUndefined()
+    // 【v1.26】読めない掲示としての保護は外れるが、取り込めなかった長期休暇として 8/8〜8/16 は特別ダイヤのまま
+    for (const date of ['2026-08-08', '2026-08-16']) {
+      expect(planned.calendar.nextOverrides[date], date).toBe('timetable_special')
+    }
+    expect(planned.warnings.map((w) => w.code)).toContain('vacation_failed_special')
+    expect(planned.warnings.map((w) => w.code)).not.toContain('special_kept_unreplaced')
   })
 
   it('判定材料（presentUrls）を渡さない従来の呼び出しでは、今回の needs_review だけで置き換わる', () => {
@@ -685,6 +702,189 @@ describe('前回の特別ダイヤの維持（Codex FN-20260912-01）', () => {
     const next = applySpecials(stateWithSpecial(), [], TODAY, RUN_AT, warnings)
     expect(next.specials).toBeUndefined()
     expect(warnings).toEqual([])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// v1.26: 取り込めなかった長期休暇の期間を特別ダイヤにする（2026-12-13 の監査の F060）
+// ---------------------------------------------------------------------------
+
+describe('取り込めなかった長期休暇の特別ダイヤ（v1.26）', () => {
+  const URL = 'https://www.fukuyama-u.ac.jp/wp-content/uploads/2026/07/0817.jpg'
+  const KEY = 'vacation:summer'
+  const weekdays = { label: '授業日', matsunaga: [{ hour: 8, minutes: [0] }], university: [{ hour: 8, minutes: [0] }] }
+  const intermediate: Intermediate = { day_types: [weekdays, { ...weekdays, label: '休業日' }] }
+
+  // 掲示テキストには ISO 形式の日付を入れない（警告文の日付を検査するため）
+  const link = (start: string, end?: string): ClassifiedLink => ({
+    url: URL,
+    rawHref: URL,
+    anchorText: '時刻表はコチラ',
+    lineText: '夏季休業の掲示',
+    normalizedLine: '夏季休業の掲示',
+    kind: 'vacation',
+    season: 'summer',
+    start,
+    ...(end ? { end } : {}),
+  })
+  const ocr = (l: ClassifiedLink): ChangeDecision => ({
+    key: KEY,
+    link: l,
+    action: 'ocr',
+    reason: '新規の時刻表画像です。',
+    sha256: 'sha-new',
+    imageUrl: l.url,
+  })
+  const run = (overrides: Partial<PlanInput>) =>
+    buildPlan({
+      decisions: [],
+      intermediates: new Map(),
+      needsReviewLinks: [],
+      state: { version: 1 },
+      liveOverrides: {},
+      holidays: [],
+      today: TODAY,
+      runAt: RUN_AT,
+      extractionHealthy: true,
+      readTimetable: () => null,
+      timetableExists: (fileName) => fileName === 'timetable_special.json',
+      ...overrides,
+    })
+  const codes = (planned: ReturnType<typeof run>) => planned.warnings.map((w) => w.code)
+
+  it('OCR に失敗したら、掲示の期間を特別ダイヤにして warn で知らせる（state には保存しない）', () => {
+    const planned = run({
+      decisions: [ocr(link('2026-08-17', '2026-08-23'))],
+      ocrFailures: new Map([[KEY, 'Gemini の呼び出しに失敗しました']]),
+    })
+    expect(planned.filePlans).toEqual([])
+    expect(planned.nextState.vacations).toBeUndefined()
+    expect(planned.nextState.specials).toBeUndefined()
+    for (const date of eachDate('2026-08-17', '2026-08-23')) {
+      expect(planned.calendar.nextOverrides[date], date).toBe('timetable_special')
+    }
+    expect(planned.nextState.managed_overrides!.special).toHaveProperty('2026-08-17', 'timetable_special')
+    expect(planned.failedVacations).toMatchObject([
+      { season: 'summer', period: { start: '2026-08-17', end: '2026-08-23' }, retry: true },
+    ])
+    expect(planned.failedVacations[0]!.specialDates).toHaveLength(7)
+
+    const warning = planned.warnings.find((w) => w.code === 'vacation_failed_special')!
+    expect(warning.level).toBe('warn')
+    expect(warning.message).toContain('2026-08-17〜2026-08-23 の今日以降 7 日のうち 7 日を特別ダイヤにしました')
+    expect(warning.message).toContain('Gemini の呼び出しに失敗しました')
+    expect(warning.message).toContain('成功すれば長期休暇ダイヤに置き換わります')
+    expect(warning.message).not.toContain('残りの')
+    // 日付を 1 日ずつ並べない
+    expect(warning.message).not.toContain('2026-08-18')
+  })
+
+  it('OCR を実施していない回（SKIP_OCR・鍵なし）も、取り込めなかった掲示として扱う', () => {
+    const planned = run({ decisions: [ocr(link('2026-08-17', '2026-08-23'))] })
+    expect(planned.calendar.nextOverrides['2026-08-17']).toBe('timetable_special')
+    expect(planned.warnings.find((w) => w.code === 'vacation_failed_special')!.message).toContain('OCR を実施していません')
+  })
+
+  it('画像を取得できなかった回（失敗の理由が付いた見送り）も特別ダイヤにする', () => {
+    const planned = run({
+      decisions: [
+        {
+          key: KEY,
+          link: link('2026-08-17', '2026-08-23'),
+          action: 'skip',
+          reason: '画像を取得できませんでした。',
+          failure: { code: 'fetch_failed', retry: true },
+        },
+      ],
+    })
+    expect(planned.calendar.nextOverrides['2026-08-20']).toBe('timetable_special')
+    expect(planned.warnings.find((w) => w.code === 'vacation_failed_special')!.message).toContain('画像を取得できませんでした。')
+  })
+
+  it('手動 override の日は手動が勝ち、残りの日数を warn に書く', () => {
+    const planned = run({
+      decisions: [ocr(link('2026-08-17', '2026-08-23'))],
+      ocrFailures: new Map([[KEY, 'OCR に失敗しました']]),
+      liveOverrides: { '2026-08-20': 'timetable_weekday' },
+    })
+    expect(planned.calendar.nextOverrides['2026-08-20']).toBe('timetable_weekday')
+    const warning = planned.warnings.find((w) => w.code === 'vacation_failed_special')!
+    expect(warning.message).toContain('今日以降 7 日のうち 6 日を特別ダイヤにしました')
+    expect(warning.message).toContain('残りの 1 日は、イベント・手動 override・人が削除した日付のため')
+  })
+
+  it('全日が手動 override なら warn にせず info で残す', () => {
+    const planned = run({
+      decisions: [ocr(link('2026-08-17', '2026-08-18'))],
+      ocrFailures: new Map([[KEY, 'OCR に失敗しました']]),
+      liveOverrides: { '2026-08-17': 'timetable_weekday', '2026-08-18': 'timetable_weekday' },
+    })
+    expect(codes(planned)).not.toContain('vacation_failed_special')
+    expect(planned.warnings).toContainEqual(expect.objectContaining({ code: 'vacation_failed_not_special', level: 'info' }))
+    expect(planned.failedVacations[0]!.specialDates).toEqual([])
+  })
+
+  it('期間が過ぎた掲示の失敗には、警告も表の行も出さない', () => {
+    const planned = run({
+      decisions: [ocr(link('2026-07-01', '2026-07-10'))],
+      ocrFailures: new Map([[KEY, 'OCR に失敗しました']]),
+    })
+    expect(planned.failedVacations).toEqual([])
+    expect(codes(planned).filter((c) => c.startsWith('vacation_failed_'))).toEqual([])
+    expect(planned.calendar.nextOverrides).toEqual({})
+  })
+
+  it.each([
+    ['終了日なし', link('2026-08-17')],
+    ['逆転', link('2026-08-23', '2026-08-17')],
+    ['93 日', link('2026-08-17', '2026-11-17')],
+  ])('掲示の期間が使えない（%s）失敗は保護しない', (_label, l) => {
+    const planned = run({ decisions: [ocr(l)], ocrFailures: new Map([[KEY, 'OCR に失敗しました']]) })
+    expect(planned.failedVacations).toEqual([])
+    expect(codes(planned).filter((c) => c.startsWith('vacation_failed_'))).toEqual([])
+    expect(planned.calendar.nextOverrides).toEqual({})
+  })
+
+  it('前に取り込んだ休暇があっても、差し替え後に読めなかった回は前の時刻を出さない', () => {
+    const state: State = {
+      version: 1,
+      vacations: {
+        summer: {
+          url: URL,
+          sha256: 'sha-old',
+          period: { start: '2026-08-10', end: '2026-08-23' },
+          derived: ['timetable_vacation_summer_holiday', 'timetable_vacation_summer_weekday'],
+          processed_at: RUN_AT,
+        },
+      },
+    }
+    const planned = run({
+      state,
+      decisions: [ocr(link('2026-08-17', '2026-08-23'))],
+      ocrFailures: new Map([[KEY, 'OCR に失敗しました']]),
+      timetableExists: () => true,
+    })
+    expect(Object.values(planned.calendar.nextOverrides).filter((id) => id.startsWith('timetable_vacation_'))).toEqual([])
+    expect(planned.calendar.nextOverrides['2026-08-17']).toBe('timetable_special')
+    // 記録とファイルは消さない（override で隠すだけ）
+    expect(planned.nextState.vacations).toEqual(state.vacations)
+    expect(planned.filePlans).toEqual([])
+  })
+
+  it('翌日に取り込めたら、特別ダイヤは長期休暇ダイヤに置き換わる（改ざんの警告は出ない）', () => {
+    const l = link('2026-08-17', '2026-08-23')
+    const failedRun = run({ decisions: [ocr(l)], ocrFailures: new Map([[KEY, 'OCR に失敗しました']]) })
+    const planned = run({
+      state: failedRun.nextState,
+      liveOverrides: failedRun.calendar.nextOverrides,
+      decisions: [ocr(l)],
+      intermediates: new Map([[KEY, intermediate]]),
+    })
+    expect(planned.failedVacations).toEqual([])
+    expect(planned.calendar.nextOverrides['2026-08-17']).toBe('timetable_vacation_summer_weekday') // 月
+    expect(planned.calendar.nextOverrides['2026-08-22']).toBe('timetable_vacation_summer_holiday') // 土
+    expect(planned.nextState.managed_overrides!.special).toEqual({})
+    expect(codes(planned).filter((c) => c.startsWith('managed_override_') || c.startsWith('vacation_failed_'))).toEqual([])
   })
 })
 

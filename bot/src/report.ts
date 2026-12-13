@@ -28,6 +28,8 @@ export interface ReportInput {
   links?: ClassifiedLink[]
   /** 取り込めなかったイベントと、実際に特別ダイヤにした日（FR-9【v1.16】） */
   failedEvents?: FailedEventSummary[]
+  /** 取り込めなかった長期休暇と、実際に特別ダイヤにした日（FR-9【v1.26】） */
+  failedVacations?: FailedVacationSummary[]
   /** 学年暦の取り込み内容が変わった年度（FR-13【v1.19】） */
   academicReports?: AcademicReportSummary[]
 }
@@ -48,6 +50,18 @@ export interface FailedEventSummary {
   line: string
   reason: string
   retry: boolean
+  specialDates: string[]
+}
+
+/** plan.ts の FailedVacation のうち、レポートに使う部分 */
+export interface FailedVacationSummary {
+  url: string
+  line: string
+  reason: string
+  retry: boolean
+  period: { start: string; end: string }
+  /** 期間のうち今日以降の日 */
+  dates: string[]
   specialDates: string[]
 }
 
@@ -313,8 +327,15 @@ export function buildReport(input: ReportInput): string {
   }
   lines.push('')
 
-  // 取り込めなかったイベントの日は、時刻を出さず大学ホームページへ誘導している（FR-9【v1.16】）
-  const specialFailed = (input.failedEvents ?? []).filter((f) => f.specialDates.length > 0)
+  // 取り込めなかったイベントの日（FR-9【v1.16】）と長期休暇の期間（【v1.26】）は、時刻を出さず
+  // 大学ホームページへ誘導している。長期休暇は最長 92 日あるので、日付を並べずに期間と日数で書く
+  const specialFailed = [
+    ...(input.failedEvents ?? []).map((f) => ({ ...f, when: f.specialDates.join(', ') })),
+    ...(input.failedVacations ?? []).map((f) => ({
+      ...f,
+      when: `${f.period.start}〜${f.period.end}（今日以降 ${f.dates.length} 日のうち ${f.specialDates.length} 日）`,
+    })),
+  ].filter((f) => f.specialDates.length > 0)
   if (specialFailed.length > 0) {
     lines.push('### 特別ダイヤにした日（取り込み失敗）')
     lines.push('掲示はありますが時刻表を取り込めなかったため、アプリは発車時刻を出さず大学ホームページへ誘導します。')
@@ -323,9 +344,7 @@ export function buildReport(input: ReportInput): string {
     lines.push('|---|---|---|---|')
     for (const failed of specialFailed) {
       const next = failed.retry ? '翌日以降に再読取り' : '画像が変わるまで読み直さない'
-      lines.push(
-        `| ${cell(failed.specialDates.join(', '))} | ${cell(failed.line)} | ${cell(failed.reason)} | ${next} |`,
-      )
+      lines.push(`| ${cell(failed.when)} | ${cell(failed.line)} | ${cell(failed.reason)} | ${next} |`)
     }
     lines.push('')
   }

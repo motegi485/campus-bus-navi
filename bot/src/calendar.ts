@@ -1,6 +1,7 @@
 /**
  * FR-9: calendar_rules.overrides の再構築（中核アルゴリズム）。
- * 優先順位: 手動 > 特別ダイヤ（読めない掲示・取り込めなかったイベント日）> イベント > 長期休暇
+ * 優先順位: 手動 > 特別ダイヤ（読めない掲示・取り込めなかったイベント日）> イベント
+ *          > 長期休暇（取り込めなかった季節は、掲示の期間を特別ダイヤにする。【v1.26】）
  *          > 学年暦の授業日（土日・祝日の授業日。FR-13【v1.19】）> 祝日(baseline) > default_rules
  *
  * 大原則「手動データ不可侵」: Bot は state.managed_overrides に記録した自分の管理分だけを
@@ -38,6 +39,12 @@ export interface CalendarInput {
    * 特別ダイヤと同じ段（イベントより上）で timetable_special にする。
    */
   failedEventDates?: string[]
+  /**
+   * 掲示はあるのに取り込めなかった長期休暇の、掲示の期間（FR-9【v1.26】）。
+   * 長期休暇の段（イベントより下）で、長期休暇ダイヤの代わりに timetable_special にする。
+   * 期間のまま渡す（張れる期間かどうかの検査を、記録の期間と同じ場所で行うため）。
+   */
+  failedVacations?: Partial<Record<Season, { start: string; end?: string }>>
   /** 書き込み後に {id}.json が存在するか */
   timetableExists: (id: string) => boolean
 }
@@ -51,6 +58,12 @@ export interface CalendarResult {
   warnings: Warning[]
   /** 削除すべき event ファイル名 */
   deletions: string[]
+  /**
+   * 取り込めなかった長期休暇（failedVacations）のうち、掲示の期間が使えた季節の、今日以降の日。
+   * 特別ダイヤを張ろうとした日で、実際に張れたかは nextOverrides を見る（イベント・手動が勝つ日がある）。
+   * 掲示の期間が使えなかった季節は載らない。
+   */
+  failedVacationDates: Partial<Record<Season, string[]>>
 }
 
 /** 管理カテゴリ（state.managed_overrides のキー）。優先順位の高い順 */
@@ -104,6 +117,49 @@ export function isPastOverrideCleanupOnly(changes: OverrideChange[], today: stri
     mutations.length > 0 &&
     mutations.every((change) => change.op === 'remove' && isBefore(change.date, today))
   )
+}
+
+type CheckedPeriod = { ok: true; start: string; end: string } | { ok: false; warning: Warning }
+
+/** 長期休暇の期間が override を張れる形か。張れないときは、その理由の警告を返す */
+function checkVacationPeriod(season: Season, period: { start: string; end?: string }): CheckedPeriod {
+  const { start, end } = period
+  if (!end) {
+    return {
+      ok: false,
+      warning: {
+        level: 'warn',
+        code: 'vacation_period_unknown',
+        message: `長期休暇（${season}）の終了日が不明なため override を生成しません。手動で追加してください（開始: ${start}）。`,
+      },
+    }
+  }
+  if (isAfter(start, end)) {
+    return {
+      ok: false,
+      warning: {
+        level: 'warn',
+        code: 'vacation_period_invalid',
+        message: `長期休暇（${season}）の期間が逆転しています（${start}〜${end}）。日付の誤読の可能性があるため override を生成しません。`,
+      },
+    }
+  }
+  // 年の誤読などで長大な期間になった掲示は張らない（学年暦・祝日・曜日の既定を、長期休暇ダイヤで
+  // 覆い尽くさないため）。上限は特別ダイヤを張る期間と同じ
+  const days = daysInclusive(start, end)
+  if (days > CONFIG.periodMaxRangeDays) {
+    return {
+      ok: false,
+      warning: {
+        level: 'warn',
+        code: 'vacation_period_too_long',
+        message:
+          `長期休暇（${season}）の期間が ${days} 日（${start}〜${end}）と長すぎるため ` +
+          'override を生成しません。日付の誤読の可能性があります。掲示を確認し、正しい期間なら手動で override を追加してください。',
+      },
+    }
+  }
+  return { ok: true, start, end }
 }
 
 export function calculateOverrides(input: CalendarInput): CalendarResult {
@@ -195,46 +251,43 @@ export function calculateOverrides(input: CalendarInput): CalendarResult {
     }
   }
 
-  // 3b. vacation（期間内。月〜金かつ祝日でなければ平日ダイヤ、土日または祝日なら休日ダイヤ）
-  for (const [season, entry] of Object.entries(input.state.vacations ?? {}) as [Season, NonNullable<State['vacations']>[Season]][]) {
+  // 3c. vacation（期間内。月〜金かつ祝日でなければ平日ダイヤ、土日または祝日なら休日ダイヤ）
+  //
+  // 【v1.26】今回の掲示を取り込めなかった季節は、掲示の期間を長期休暇ダイヤの代わりに特別ダイヤにする
+  // （通常ダイヤという誤った時刻を出さない。イベントの 3a' と同じ考え方）。その季節では、前に取り込んだ
+  // 期間・時刻は張らない。画像が差し替わって読めなかった以上、前の時刻はもう正しいと言えないため。
+  // 3a' と違ってイベントより下に置くのは、休暇中に取り込めたイベントの時刻まで隠さないため。
+  // 掲示の期間が使えない（終了日なし・逆転・長すぎる）ときは保護せず、記録の期間でこれまでどおり張る
+  const failedVacationDates: Partial<Record<Season, string[]>> = {}
+  const seasons = new Set([
+    ...Object.keys(input.state.vacations ?? {}),
+    ...Object.keys(input.failedVacations ?? {}),
+  ]) as Set<Season>
+  for (const season of seasons) {
+    const failed = input.failedVacations?.[season]
+    const failedPeriod = failed ? checkVacationPeriod(season, failed) : undefined
+    if (failedPeriod?.ok) {
+      const dates = eachDate(failedPeriod.start, failedPeriod.end).filter((date) => !isBefore(date, today))
+      failedVacationDates[season] = dates
+      for (const date of dates) put(date, CONFIG.specialTimetableId, 'special')
+      continue
+    }
+
+    const entry = input.state.vacations?.[season]
     if (!entry) continue
-    if (!entry.period.end) {
-      warnings.push({
-        level: 'warn',
-        code: 'vacation_period_unknown',
-        message: `長期休暇（${season}）の終了日が不明なため override を生成しません。手動で追加してください（開始: ${entry.period.start}）。`,
-      })
+    const period = checkVacationPeriod(season, entry.period)
+    if (!period.ok) {
+      warnings.push(period.warning)
       continue
     }
-    if (isAfter(entry.period.start, entry.period.end)) {
-      warnings.push({
-        level: 'warn',
-        code: 'vacation_period_invalid',
-        message: `長期休暇（${season}）の期間が逆転しています（${entry.period.start}〜${entry.period.end}）。日付の誤読の可能性があるため override を生成しません。`,
-      })
-      continue
-    }
-    // 年の誤読などで長大な期間になった掲示は張らない（学年暦・祝日・曜日の既定を、長期休暇ダイヤで
-    // 覆い尽くさないため）。上限は特別ダイヤを張る期間と同じ
-    const days = daysInclusive(entry.period.start, entry.period.end)
-    if (days > CONFIG.periodMaxRangeDays) {
-      warnings.push({
-        level: 'warn',
-        code: 'vacation_period_too_long',
-        message:
-          `長期休暇（${season}）の期間が ${days} 日（${entry.period.start}〜${entry.period.end}）と長すぎるため ` +
-          'override を生成しません。日付の誤読の可能性があります。掲示を確認し、正しい期間なら手動で override を追加してください。',
-      })
-      continue
-    }
-    for (const date of eachDate(entry.period.start, entry.period.end)) {
+    for (const date of eachDate(period.start, period.end)) {
       const dow = dayOfWeek(date)
       const isHolidayLike = dow === 0 || dow === 6 || holidaySet.has(date)
       put(date, `timetable_vacation_${season}_${isHolidayLike ? 'holiday' : 'weekday'}`, 'vacation')
     }
   }
 
-  // 3b'. 学年暦（FR-13【v1.19】）。土日・祝日に授業・試験がある日を授業日ダイヤにする。
+  // 3c'. 学年暦（FR-13【v1.19】）。土日・祝日に授業・試験がある日を授業日ダイヤにする。
   // 祝日 baseline より上に置くので、祝日の授業日も授業日ダイヤになる。平日は既定で授業日ダイヤなので張らない。
   // 【v1.21】張るのは備考欄の文字で裏付けられた日（曜日調整日・授業予備日）だけ。セルの色だけで
   // 判断した日は誤読が続いたため（2026-11-14）、張らずに祝日 baseline・曜日の既定に任せ、通知で要確認にする。
@@ -260,7 +313,7 @@ export function calculateOverrides(input: CalendarInput): CalendarResult {
     }
   }
 
-  // 3c. 祝日 baseline（月〜金の祝日のみ。土日は default_rules で既に休業日ダイヤ）
+  // 3d. 祝日 baseline（月〜金の祝日のみ。土日は default_rules で既に休業日ダイヤ）
   for (const holiday of input.holidays) {
     const dow = dayOfWeek(holiday.date)
     if (dow === 0 || dow === 6) continue
@@ -371,5 +424,5 @@ export function calculateOverrides(input: CalendarInput): CalendarResult {
   const sortedSuppressed: Record<string, string> = {}
   for (const date of Object.keys(suppressed).sort()) sortedSuppressed[date] = suppressed[date]!
 
-  return { nextOverrides, managed, suppressed: sortedSuppressed, changes, warnings, deletions }
+  return { nextOverrides, managed, suppressed: sortedSuppressed, changes, warnings, deletions, failedVacationDates }
 }

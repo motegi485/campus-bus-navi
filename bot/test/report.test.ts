@@ -336,6 +336,48 @@ describe('特別ダイヤにした日（取り込み失敗）の節（FR-9 v1.16
     expect(row.split(/(?<!\\)\|/).length).toBe(6)
     expect(body).not.toContain('<img')
   })
+
+  // 【v1.26】長期休暇は最長 92 日あるので、日付を並べずに期間と日数で書く
+  it('取り込めなかった長期休暇は、期間と日数で同じ表に出す', () => {
+    const dates = ['2026-12-22', '2026-12-23', '2026-12-24']
+    const body = report({
+      failedVacations: [
+        {
+          url: 'https://www.fukuyama-u.ac.jp/winter.jpg',
+          line: '冬季休業 12月22日～1月4日',
+          reason: 'OCR に失敗しました',
+          retry: true,
+          period: { start: '2026-12-22', end: '2027-01-04' },
+          dates,
+          specialDates: dates.slice(0, 2),
+        },
+      ],
+    })
+    expect(body).toContain(HEADING)
+    expect(body).toContain(
+      '| 2026-12-22〜2027-01-04（今日以降 3 日のうち 2 日） | 冬季休業 12月22日～1月4日 | OCR に失敗しました | 翌日以降に再読取り |',
+    )
+    expect(body).not.toContain('2026-12-23')
+    expect(body).toContain(CHECK)
+  })
+
+  it('特別ダイヤにできた日が無い長期休暇は、節に出さない', () => {
+    const body = report({
+      failedVacations: [
+        {
+          url: 'https://www.fukuyama-u.ac.jp/winter.jpg',
+          line: '冬季休業',
+          reason: 'x',
+          retry: true,
+          period: { start: '2026-12-22', end: '2026-12-23' },
+          dates: ['2026-12-22', '2026-12-23'],
+          specialDates: [],
+        },
+      ],
+    })
+    expect(body).not.toContain(HEADING)
+    expect(body).not.toContain(CHECK)
+  })
 })
 
 describe('取り消し手順の一貫性（S2-BOT-06）', () => {
