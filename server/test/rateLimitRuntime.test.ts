@@ -11,6 +11,10 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { WORKER_TOML, readTomlString } from './support/wranglerToml.js'
+
+// 本番の配信 Worker と同じ互換性の日付で workerd を動かす
+const COMPATIBILITY_DATE = readTomlString(WORKER_TOML, 'compatibility_date')
 
 const IP_MESSAGE = 'リクエストが多すぎます'
 const DAILY_MESSAGE = '本日の受付上限に達しました'
@@ -63,7 +67,7 @@ function rateWorker(name: string, bindings: Record<string, string>, throwingScri
     name,
     modules: true,
     script: workerScript,
-    compatibilityDate: '2025-01-01',
+    compatibilityDate: COMPATIBILITY_DATE,
     bindings,
     durableObjects: {
       API_RATE_SHARDS: durableObject('ApiRateLimitShard', 'ThrowingShard', throwing === 'both'),
@@ -78,14 +82,14 @@ function pagesWorker(name: string, target: string, script = pagesScript) {
     name,
     modules: true,
     script,
-    compatibilityDate: '2025-01-01',
+    compatibilityDate: COMPATIBILITY_DATE,
     serviceBindings: { API_RATE_LIMITER: { name: target, entrypoint: 'ApiRateLimiter' } },
     outboundService: noOutbound,
   }
 }
 
 function plainWorker(name: string, script: string) {
-  return { name, modules: true, script, compatibilityDate: '2025-01-01', outboundService: noOutbound }
+  return { name, modules: true, script, compatibilityDate: COMPATIBILITY_DATE, outboundService: noOutbound }
 }
 
 function createRuntime(workers: unknown[], resourcePersistencePath?: string): Miniflare {
