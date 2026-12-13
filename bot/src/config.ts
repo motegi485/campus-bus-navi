@@ -133,6 +133,12 @@ export const CONFIG = {
   holidaysCachePath: 'bot/holidays.json',
   /** 実行レポート（通知メールの本文になる）。gitignore 下 */
   reportPath: 'bot/.out/report.md',
+  /**
+   * 本番へ反映した回のメールにだけ付ける末尾（反映済みの知らせと取り消し手順）。gitignore 下。
+   * 付けるかどうかはワークフローの Compose notification が決める。パスはワークフローと対
+   * （bot/test/workflow-guard.test.ts が食い違いを検出する）
+   */
+  appliedFooterPath: 'bot/.out/applied-footer.md',
 
   seasonMap: { 春: 'spring', 夏: 'summer', 冬: 'winter' } as Record<string, Season>,
 

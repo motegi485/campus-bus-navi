@@ -8,7 +8,7 @@
  */
 
 import { describe, it, expect } from 'vitest'
-import { buildReport, buildStepSummary, formatWarning, rollbackSection } from '../src/report.js'
+import { buildAppliedFooter, buildReport, buildStepSummary, formatWarning, rollbackSection } from '../src/report.js'
 import type { ClassifiedLink, FilePlan, Timetable } from '../src/types.js'
 
 const RUN_AT = '2026-08-18T07:00:00+09:00'
@@ -354,6 +354,29 @@ describe('取り消し手順の一貫性（S2-BOT-06）', () => {
     expect(text).toContain('停止手段ではない')
     // 旧文面の危険な誘導が残っていないこと
     expect(text).not.toContain('消さないと再取得されない')
+  })
+})
+
+describe('反映済みの知らせと取り消し手順は、本体ではなく末尾に置く', () => {
+  // Bot がレポートを書くのは push の前。本体に入れると、失敗した回や差分の無い回のメールにも付く
+  it('レポート本体には入らない', () => {
+    const body = report()
+    expect(body).not.toContain('反映済み')
+    expect(body).not.toContain('取り消したいとき')
+  })
+
+  it('末尾に、反映済みの知らせと取り消し手順が入る', () => {
+    const footer = buildAppliedFooter()
+    expect(footer).toContain('すでに本番へ反映済みです')
+    expect(footer).toContain(rollbackSection().join('\n'))
+  })
+
+  it('本体の直後に足すと、修正前の本文と同じ並びになる（箇条書きとのあいだに空行が入る）', () => {
+    // ワークフローは cat で 2 つのファイルをそのままつなぐ
+    const mail = report() + buildAppliedFooter()
+    expect(mail).toContain(
+      '- [ ] override の日付・参照先\n\n問題がなければ何もする必要はありません。すでに本番へ反映済みです。\n\n## 取り消したいとき\n',
+    )
   })
 })
 

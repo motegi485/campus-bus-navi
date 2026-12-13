@@ -31,7 +31,7 @@ import {
   type AcademicResult,
 } from './academicCalendar.js'
 import { botOwnedEventIds, isManualEventDate, isPastOverrideCleanupOnly } from './calendar.js'
-import { buildReport, buildStepSummary, formatWarning, linkDates } from './report.js'
+import { buildAppliedFooter, buildReport, buildStepSummary, formatWarning, linkDates } from './report.js'
 import {
   readState,
   writeState,
@@ -463,6 +463,9 @@ async function main(): Promise<void> {
     academicReports: planned.academicReports,
   })
   writeTextFile(CONFIG.reportPath, body)
+  // 反映済みの知らせと取り消し手順は別のファイルに書く。この時点では push の結果が
+  // 分からないので、メールに付けるかどうかはワークフローが決める
+  writeTextFile(CONFIG.appliedFooterPath, buildAppliedFooter())
   log('report', `${CONFIG.reportPath} を生成しました`)
   output('report_written', 'true')
   summary(buildStepSummary(summaryData))

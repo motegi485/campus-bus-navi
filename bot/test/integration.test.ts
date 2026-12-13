@@ -221,8 +221,8 @@ describe('統合: 2026-08-01 のライブ状態を実走したらどうなるか
     expect(body).toContain('- 2回読み照合: 一致 3/3')
     expect(body).toContain('- スキーマ検証: すべて合格')
     expect(body).toContain('## 確認する点')
-    // 自動適用では戻し方が常に必要
-    expect(body).toContain('## 取り消したいとき')
+    // 戻し方は本体に入れない。反映した回にだけ、ワークフローが末尾（buildAppliedFooter）を足す
+    expect(body).not.toContain('## 取り消したいとき')
     // 年推定が無ければ専用の節は出さない
     expect(body).not.toContain('## 年を推定した日付')
   })

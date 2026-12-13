@@ -174,6 +174,39 @@ describe('timetable-sync.yml: push ステップの堅牢化', () => {
   })
 })
 
+describe('timetable-sync.yml: 反映済みの知らせと取り消し手順の出し分け', () => {
+  /** `- name: Compose notification` から次のステップまでを抜き出す */
+  function composeStep(): string {
+    const start = yml.indexOf('- name: Compose notification')
+    expect(start).toBeGreaterThan(-1)
+    const next = yml.indexOf('\n      - name:', start + 1)
+    return yml.slice(start, next === -1 ? undefined : next)
+  }
+
+  it('push の結果（committed）を env 経由で受け取る', () => {
+    expect(composeStep()).toMatch(/^\s*COMMITTED: \$\{\{ steps\.push\.outputs\.committed \}\}\s*$/m)
+    // push のステップが committed を出力している
+    expect(yml).toMatch(/^\s*echo "committed=true" >> "\$GITHUB_OUTPUT"\s*$/m)
+  })
+
+  it('末尾を付けるのは、利用者向けのデータが変わり、かつ push できた回だけ', () => {
+    const step = composeStep()
+    const footer = CONFIG.appliedFooterPath
+    // state.json だけのコミットでも committed は true になるので、data_changed と両方を見る
+    expect(step).toContain(
+      `if [ "$DATA_CHANGED" = "true" ] && [ "$COMMITTED" = "true" ] && [ -f ${footer} ]; then\n` +
+        `            cat ${footer} >> "$body"\n` +
+        '          fi',
+    )
+    // 条件の外で末尾を足す行が無い（Bot の config.ts のパスと同じファイルを、この 1 か所だけが読む）
+    expect(step.split(footer).length - 1).toBe(2)
+  })
+
+  it('末尾のファイルはコミット対象ではない', () => {
+    expect(loadAllowedPathsRe().test(CONFIG.appliedFooterPath)).toBe(false)
+  })
+})
+
 describe('timetable-sync.yml: 実行成果物の保存', () => {
   /** `- name: Upload run artifacts` から次のステップまでを抜き出す */
   function uploadStep(): string {

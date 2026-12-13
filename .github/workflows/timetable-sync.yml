@@ -304,6 +304,7 @@ jobs:
           HAS_WARN: ${{ steps.sync.outputs.has_warn }}
           DATA_CHANGED: ${{ steps.diff.outputs.data_changed }}
           COMMIT_SHA: ${{ steps.push.outputs.sha }}
+          COMMITTED: ${{ steps.push.outputs.committed }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
@@ -378,6 +379,14 @@ jobs:
               echo "上の実行ログと、成果物 \`timetable-sync-out\` を確認してください。"
               echo
             } >> "$body"
+          fi
+
+          # 「すでに本番へ反映済みです」と取り消し手順は、利用者向けのデータを実際に本番へ
+          # 反映した回だけ付ける。Bot がレポートを書くのは push の前なので、Bot の側では
+          # 反映できたかどうかが分からない。失敗した回、差分の無い回、state.json だけを
+          # コミットした回（COMMITTED は true になる）には付けない。
+          if [ "$DATA_CHANGED" = "true" ] && [ "$COMMITTED" = "true" ] && [ -f bot/.out/applied-footer.md ]; then
+            cat bot/.out/applied-footer.md >> "$body"
           fi
 
           echo "件名: $subject"
