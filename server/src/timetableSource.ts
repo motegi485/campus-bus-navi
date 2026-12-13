@@ -20,6 +20,8 @@ export interface AssetFetcher {
 /**
  * 時刻表 ID の形。calendar_rules の値をパスへ埋め込む前の多層防御
  * （`../` などで別のファイルを読ませない）。
+ * scripts/validate-data.mjs の TIMETABLE_ID_RE と同じ形にしてある（データが main に入る前に
+ * 同じ規則で止める）。片方を変えるときは両方を変える。
  */
 const TIMETABLE_ID = /^timetable_[a-z0-9_]{1,64}$/
 

@@ -20,6 +20,13 @@ const TIMETABLES_DIR = path.join(DATA_DIR, 'timetables')
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
+// 時刻表 ID はファイル名と URL（/data/timetables/<id>.json）の一部になり、画面・Service Worker・
+// 通知配信がそれぞれ ID から URL を組み立てる。区切り（/ .）や URL で意味を持つ文字を、
+// データが main に入る前に止める。
+// 形は、予約の受理時に同じ ID を検査する server/src/timetableSource.ts の TIMETABLE_ID と同じにする
+// （ここを通った ID が、そちらで拒否されないようにするため。片方を変えるときは両方を変える）
+const TIMETABLE_ID_RE = /^timetable_[a-z0-9_]{1,64}$/
+const TIMETABLE_ID_RULE = '「timetable_」で始まり、続きは英小文字・数字・_ だけで 64 文字まで'
 const ROUTE_KEYS = ['station_to_campus', 'campus_to_station']
 const VALID_TAGS = ['important', 'info', 'change', 'event']
 
@@ -57,6 +64,15 @@ function isRealDate(value) {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d
 }
 
+/**
+ * JSON のオブジェクト（{...}）かどうか。null・配列・文字列・数値を除く。
+ * 最上位や要素がこの形でないと、後段の検査がプロパティ参照で例外を投げて止まり、
+ * エラーの一覧が出ない。先にこれで確かめ、1 件のエラーとして報告する
+ */
+function isPlainObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 /** そのフィールドが空でない文字列か */
 function requireString(label, value) {
   if (typeof value !== 'string' || value === '') {
@@ -83,9 +99,13 @@ function validateCalendarRules() {
     errors.push(`${file}: JSON の parse に失敗しました (${e.message})`)
     return referencedIds
   }
+  if (!isPlainObject(rules)) {
+    errors.push(`${file}: 最上位がオブジェクトではありません`)
+    return referencedIds
+  }
 
   const defaultRules = rules.default_rules
-  if (!defaultRules || typeof defaultRules !== 'object') {
+  if (!isPlainObject(defaultRules)) {
     errors.push(`${file}: default_rules が存在しません`)
   } else {
     for (const day of ['0', '1', '2', '3', '4', '5', '6']) {
@@ -101,7 +121,7 @@ function validateCalendarRules() {
   const overrides = rules.overrides
   if (overrides === undefined) {
     errors.push(`${file}: overrides が存在しません（空でも {} を置くこと）`)
-  } else if (typeof overrides !== 'object' || Array.isArray(overrides)) {
+  } else if (!isPlainObject(overrides)) {
     errors.push(`${file}: overrides はオブジェクトである必要があります`)
   } else {
     for (const [key, id] of Object.entries(overrides)) {
@@ -119,6 +139,11 @@ function validateCalendarRules() {
   }
 
   for (const id of referencedIds) {
+    // 文字種を先に見る。区切り文字を含む ID をパスに組み立てて存在確認をしない
+    if (!TIMETABLE_ID_RE.test(id)) {
+      errors.push(`${file}: 参照されている時刻表 ID "${id}" の形が正しくありません（${TIMETABLE_ID_RULE}）`)
+      continue
+    }
     const timetablePath = path.join(TIMETABLES_DIR, `${id}.json`)
     if (!existsSync(timetablePath)) {
       errors.push(`${file}: 参照されている時刻表 ID "${id}" に対応する public/data/timetables/${id}.json が存在しません`)
@@ -146,14 +171,21 @@ function validateTimetables() {
       errors.push(`timetables/${file}: JSON の parse に失敗しました (${e.message})`)
       continue
     }
+    if (!isPlainObject(data)) {
+      errors.push(`timetables/${file}: 最上位がオブジェクトではありません`)
+      continue
+    }
 
+    if (!TIMETABLE_ID_RE.test(idFromFilename)) {
+      errors.push(`timetables/${file}: ファイル名（時刻表 ID）の形が正しくありません（${TIMETABLE_ID_RULE}）`)
+    }
     if (data.id !== idFromFilename) {
       errors.push(`timetables/${file}: id ("${data.id}") がファイル名 ("${idFromFilename}") と一致しません`)
     }
     requireString(`timetables/${file}: name`, data.name)
 
     const routes = data.routes
-    if (!routes || typeof routes !== 'object') {
+    if (!isPlainObject(routes)) {
       errors.push(`timetables/${file}: routes が存在しません`)
       continue
     }
@@ -165,7 +197,7 @@ function validateTimetables() {
 
     for (const key of ROUTE_KEYS) {
       const route = routes[key]
-      if (!route) {
+      if (!isPlainObject(route)) {
         errors.push(`timetables/${file}: routes.${key} が存在しません`)
         continue
       }
@@ -243,6 +275,10 @@ function validateNews() {
   // 文字列が入ると既読にできない未読として表示され続ける。
   const stringFields = ['tagLabel', 'date', 'title', 'preview', 'body']
   news.forEach((item, i) => {
+    if (!isPlainObject(item)) {
+      errors.push(`${file}: [${i}] がオブジェクトではありません`)
+      return
+    }
     if (typeof item.id !== 'number') {
       errors.push(`${file}: [${i}] の id が数値ではありません`)
     } else if (seenIds.has(item.id)) {
