@@ -14,7 +14,7 @@
 import { isRemarkGrounded } from './academicCalendar.js'
 import { CONFIG } from './config.js'
 import type { Holiday, ManagedOverrides, OverrideChange, Season, State, Warning } from './types.js'
-import { dayOfWeek, eachDate, isAfter, isBefore, todayJst } from './time.js'
+import { dayOfWeek, daysInclusive, eachDate, isAfter, isBefore, todayJst } from './time.js'
 
 export interface CalendarInput {
   /** live の overrides（リポジトリ HEAD の calendar_rules.json） */
@@ -211,6 +211,19 @@ export function calculateOverrides(input: CalendarInput): CalendarResult {
         level: 'warn',
         code: 'vacation_period_invalid',
         message: `長期休暇（${season}）の期間が逆転しています（${entry.period.start}〜${entry.period.end}）。日付の誤読の可能性があるため override を生成しません。`,
+      })
+      continue
+    }
+    // 年の誤読などで長大な期間になった掲示は張らない（学年暦・祝日・曜日の既定を、長期休暇ダイヤで
+    // 覆い尽くさないため）。上限は特別ダイヤを張る期間と同じ
+    const days = daysInclusive(entry.period.start, entry.period.end)
+    if (days > CONFIG.periodMaxRangeDays) {
+      warnings.push({
+        level: 'warn',
+        code: 'vacation_period_too_long',
+        message:
+          `長期休暇（${season}）の期間が ${days} 日（${entry.period.start}〜${entry.period.end}）と長すぎるため ` +
+          'override を生成しません。日付の誤読の可能性があります。掲示を確認し、正しい期間なら手動で override を追加してください。',
       })
       continue
     }

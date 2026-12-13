@@ -457,6 +457,28 @@ describe('逆転期間の特別ダイヤ（F-018）', () => {
     expect(next.specials!['2026-08-08']!.period).toEqual({ start: '2026-08-08', end: '2026-08-16' })
     expect(warnings.map((w) => w.code)).toEqual(['special_applied'])
   })
+
+  it('上限（92 日）ちょうどの期間は適用し、93 日は適用せず警告を出す', () => {
+    // 2026-08-08 から 92 日目が 2026-11-07
+    const ok: Warning[] = []
+    const applied = applySpecials({ version: 1 }, [reviewLink('2026-08-08', '2026-11-07')], TODAY, RUN_AT, ok)
+    expect(applied.specials!['2026-08-08']!.period.end).toBe('2026-11-07')
+    expect(ok.map((w) => w.code)).toEqual(['special_applied'])
+
+    const tooLong: Warning[] = []
+    const skipped = applySpecials({ version: 1 }, [reviewLink('2026-08-08', '2026-11-08')], TODAY, RUN_AT, tooLong)
+    expect(skipped.specials).toBeUndefined()
+    expect(tooLong.map((w) => w.code)).toEqual(['special_range_too_long'])
+    expect(tooLong[0]!.message).toContain('93 日')
+  })
+
+  it('年を誤読した長大な期間でも、例外にせず警告で止める', () => {
+    // 日付を全部並べる前に日数で弾く（eachDate の上限に届かせない）
+    const warnings: Warning[] = []
+    const next = applySpecials({ version: 1 }, [reviewLink('2026-08-08', '2031-08-08')], TODAY, RUN_AT, warnings)
+    expect(next.specials).toBeUndefined()
+    expect(warnings.map((w) => w.code)).toEqual(['special_range_too_long'])
+  })
 })
 
 // ---------------------------------------------------------------------------

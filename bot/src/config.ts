@@ -172,8 +172,12 @@ export const CONFIG = {
    * Bot はこのファイルを【書かない】（files.ts のホワイトリスト外。参照するだけ）。
    */
   specialTimetableId: 'timetable_special',
-  /** 特別ダイヤを張る期間の上限日数。日付の誤読で長大な期間を塗り潰すのを防ぐ */
-  specialMaxRangeDays: 92,
+  /**
+   * 掲示から読んだ「期間」（開始日〜終了日）で override を張るときの、期間の上限日数（両端を含む）。
+   * 特別ダイヤを張る期間と、長期休暇の期間の両方に使う。日付（とくに年）の誤読で、長大な期間を
+   * 塗り潰すのを防ぐ。超えたら張らずに警告する（special_range_too_long / vacation_period_too_long）
+   */
+  periodMaxRangeDays: 92,
   /** 1 掲示あたりのイベント適用日の上限。超えたら日付の誤読を疑い needs_review（特別ダイヤも張らない） */
   eventMaxDatesPerLink: 10,
   /** イベント適用日の、今日からの上限日数。超える日を含む掲示は needs_review（近づけば翌日以降に自動で取り込む） */

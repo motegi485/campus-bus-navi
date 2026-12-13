@@ -298,6 +298,40 @@ describe('テスト6: calendar（FR-9）', () => {
     expect(Object.keys(result.managed.vacation)).toEqual([])
   })
 
+  describe('長期休暇の期間の上限（92 日）', () => {
+    const summer = (end: string): State => ({
+      version: 1,
+      vacations: {
+        summer: { url: 'u', sha256: 's', period: { start: '2026-08-17', end }, derived: [], processed_at: 'x' },
+      },
+    })
+
+    it('上限ちょうどの期間は、最終日まで張る', () => {
+      // 2026-08-17 から 92 日目が 2026-11-16
+      const result = run({ state: summer('2026-11-16') })
+      expect(result.warnings.some((w) => w.code === 'vacation_period_too_long')).toBe(false)
+      expect(result.managed.vacation['2026-08-17']).toBe('timetable_vacation_summer_weekday')
+      expect(result.managed.vacation['2026-11-16']).toBe('timetable_vacation_summer_weekday')
+      expect(Object.keys(result.managed.vacation)).toHaveLength(92)
+    })
+
+    it('上限を 1 日超える期間は張らず、警告を出す。ほかの段（祝日）は残る', () => {
+      const result = run({ state: summer('2026-11-17') })
+      const warning = result.warnings.find((w) => w.code === 'vacation_period_too_long')
+      expect(warning?.level).toBe('warn')
+      expect(warning?.message).toContain('93 日（2026-08-17〜2026-11-17）')
+      expect(Object.keys(result.managed.vacation)).toEqual([])
+      // 長期休暇が覆わなくなった祝日には、祝日の指定が入る
+      expect(result.managed.holiday['2026-09-21']).toBe('timetable_holiday')
+    })
+
+    it('年を誤読した長大な期間でも、例外にせず警告で止める', () => {
+      const result = run({ state: summer('2029-09-23') })
+      expect(result.warnings.some((w) => w.code === 'vacation_period_too_long')).toBe(true)
+      expect(Object.keys(result.managed.vacation)).toEqual([])
+    })
+  })
+
   it('overrides は日付昇順で出力される', () => {
     const keys = Object.keys(run().nextOverrides)
     expect(keys).toEqual([...keys].sort())

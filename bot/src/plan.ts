@@ -20,7 +20,7 @@ import {
 import { CONFIG } from './config.js'
 import { pruneEvents, type ChangeDecision } from './detectChanges.js'
 import { readTimetable as readTimetableFromRepo, timetableExists as timetableExistsInRepo } from './files.js'
-import { eachDate, isAfter, isBefore } from './time.js'
+import { daysInclusive, isAfter, isBefore } from './time.js'
 import { validateTimetable } from './validate.js'
 import type {
   AcademicDay,
@@ -903,7 +903,7 @@ export function applySpecials(
     if (!link.start || !link.end) continue
     // 掲示は残っているが期間は終わっている
     if (isBefore(link.end, today)) continue
-    // 逆転期間は eachDate が 0 日を返すため、放置すると「特別ダイヤにしました」とだけ
+    // 逆転期間は 0 日になるため、放置すると「特別ダイヤにしました」とだけ
     // 報告して実際には何も変えない誤報になる。分類側でも弾いているが state 経由の
     // 古い値が残る可能性があるのでここでも止める。
     if (isAfter(link.start, link.end)) {
@@ -918,13 +918,13 @@ export function applySpecials(
       continue
     }
 
-    const span = eachDate(link.start, link.end)
-    if (span.length > CONFIG.specialMaxRangeDays) {
+    const days = daysInclusive(link.start, link.end)
+    if (days > CONFIG.periodMaxRangeDays) {
       warnings.push({
         level: 'warn',
         code: 'special_range_too_long',
         message:
-          `読み取れない時刻表の期間が ${span.length} 日（${link.start}〜${link.end}）と長すぎるため、` +
+          `読み取れない時刻表の期間が ${days} 日（${link.start}〜${link.end}）と長すぎるため、` +
           `特別ダイヤを適用しません。日付の誤読の可能性があります: 「${link.normalizedLine}」`,
         url: link.url,
       })

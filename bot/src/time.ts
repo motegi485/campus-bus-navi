@@ -59,13 +59,32 @@ export function dayOfWeek(date: string): number {
   return parseDate(date).day()
 }
 
-/** start〜end（両端含む）の日付を列挙する */
+/**
+ * start〜end（両端含む）の日数。end が start より前なら 0 以下になる。
+ * 期間の長さだけを確かめたいときに使う（eachDate で全日を並べる前に、上限を見るため）
+ */
+export function daysInclusive(start: string, end: string): number {
+  return parseDate(end).diff(parseDate(start), 'day') + 1
+}
+
+/** eachDate が列挙する日数の上限。掲示から読んだ期間は、呼び出し側がこれよりずっと短い上限で先に弾く */
+const EACH_DATE_MAX_DAYS = 1000
+
+/**
+ * start〜end（両端含む）の日付を列挙する。end が start より前なら空。
+ *
+ * 上限を超える期間は例外にする。以前は黙って上限で切り捨てていたため、年を誤読した期間が
+ * 途中まで有効な日付として扱われていた。掲示から読んだ期間は、呼び出し側が
+ * CONFIG.periodMaxRangeDays で先に弾くので、ここへ届くのは記録（state）が壊れているときだけ
+ */
 export function eachDate(start: string, end: string): string[] {
+  const days = daysInclusive(start, end)
+  if (days > EACH_DATE_MAX_DAYS) {
+    throw new Error(`期間が長すぎます（${start}〜${end}、${days} 日）。日付の誤りの可能性があります。`)
+  }
   const out: string[] = []
   let cur = parseDate(start)
-  const last = parseDate(end)
-  // 異常な期間（1年超）は呼び出し側で弾くが、無限ループ防止のため上限を設ける
-  for (let i = 0; i < 1000 && !cur.isAfter(last, 'day'); i++) {
+  for (let i = 0; i < days; i++) {
     out.push(cur.format('YYYY-MM-DD'))
     cur = cur.add(1, 'day')
   }
