@@ -7,7 +7,8 @@ import { useEffect, useLayoutEffect, useRef } from 'react'
  * PWA 導入案内以外は、開閉アニメーションのため閉じている間も画面外へ置いたまま
  * DOM に残る。何もしないと
  * 「見えていない画面のリンク・ボタンに Tab で到達できる」「開いたダイアログの外へ
- * Tab で出られる」という状態になるため、最上位のオーバーレイ以外を inert にする。
+ * Tab で出られる」という状態になるため、閉じているオーバーレイを inert にする
+ * （このフック）。開いている間の背面は、App が anyOverlayOpen で inert にする。
  *
  * inert は「フォーカス不可 + アクセシビリティツリーから除外 + ポインタ操作無効」を
  * まとめて行う標準属性で、WAI-ARIA の modal dialog パターンが求める
