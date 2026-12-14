@@ -108,8 +108,20 @@ function nearestBlock($: cheerio.CheerioAPI, el: Element): Element {
  * 当該アンカーを含むセグメントを lineText とする（将来のマークアップ変化への防御）。
  * <br> が無く分けられないときはブロック全体を使う。どのリンクも同じ日付を持つことになるので、
  * イベントどうしなら detectChanges の event_conflict で保留される（安全側）。
+ *
+ * 同じ href のアンカーが別の区間にもあるとき（同じ画像への 2 件目のリンク）は、このアンカーが
+ * 同じ href の対象アンカーの何番目かで区間を決める（区間ごとの数は、対象外のサムネイルも含めた
+ * 同じ href のアンカーで数える）。1 件目は従来どおり同じ href が最初に現れる区間になるので、
+ * 取り込む行は変わらない。変わるのは重複として捨てる 2 件目以降の行だけで、以前はこれも最初の
+ * 区間になり、その区間の日付がどの警告にも出なかった（2026-12-13 の監査の F068）
  */
-function lineTextForAnchor($: cheerio.CheerioAPI, block: Element, rawHref: string, matchesInBlock: number): string {
+function lineTextForAnchor(
+  $: cheerio.CheerioAPI,
+  block: Element,
+  anchor: Element,
+  matchesInBlock: number,
+  isTarget: (a: Element) => boolean,
+): string {
   const fullText = $(block).text()
   if (matchesInBlock <= 1) return fullText
 
@@ -117,10 +129,17 @@ function lineTextForAnchor($: cheerio.CheerioAPI, block: Element, rawHref: strin
   const segments = inner.split(/<br\s*\/?>/i)
   if (segments.length <= 1) return fullText
 
+  const rawHref = $(anchor).attr('href') ?? ''
+  const sameHrefTargets = $(block)
+    .find('a[href]')
+    .toArray()
+    .filter((a) => ($(a).attr('href') ?? '') === rawHref && isTarget(a))
+  let remaining = Math.max(0, sameHrefTargets.indexOf(anchor))
   for (const seg of segments) {
     const $seg = cheerio.load(`<div>${seg}</div>`)
-    const hit = $seg('a[href]').filter((_, a) => ($seg(a).attr('href') ?? '') === rawHref)
-    if (hit.length > 0) return $seg('div').first().text()
+    const hits = $seg('a[href]').filter((_, a) => ($seg(a).attr('href') ?? '') === rawHref).length
+    if (hits > remaining) return $seg('div').first().text()
+    remaining -= hits
   }
   return fullText
 }
@@ -295,7 +314,7 @@ export function extractLinks(
     if (hasImageExt && hasKeyword) {
       const block = nearestBlock($, a)
       const matchesInBlock = matchCountByBlock.get(block) ?? 1
-      const ownLineText = lineTextForAnchor($, block, rawHref, matchesInBlock)
+      const ownLineText = lineTextForAnchor($, block, a, matchesInBlock, isTarget)
       // 同じブロックに対象アンカーが複数あるときは <br> 分割だけで扱い、前の行へは遡らない
       const grouped = matchesInBlock <= 1 ? groupWithPrecedingLines($, block, ownLineText) : null
       const lineText = grouped ? grouped.text : ownLineText
@@ -471,7 +490,7 @@ function detectSeason(matched: string, normalized: string): Season | undefined {
   return undefined
 }
 
-/** イベント行の見出しラベルを取り出す（PR 表示・OCR ラベル欠損時のフォールバック） */
+/** イベント行の見出しラベルを取り出す（レポート表示・OCR ラベル欠損時のフォールバック） */
 export function extractEventLabel(normalized: string, anchorText: string): string {
   let s = normalized.replace(dateRe(), ' ')
   s = s.replace(WEEKDAY_PAREN_RE, ' ')

@@ -1,7 +1,8 @@
 /**
  * FR-6: Gemini による画像→中間構造化（§8.5）。
  * - SDK は `@google/genai`（`@google/generative-ai` はレガシーで使用禁止）
- * - Gemini 3 系の公式推奨に従い temperature / topP / topK は指定しない（既定 1.0 のまま）
+ * - temperature / topP / topK は指定しない（Gemini 3 世代の公式推奨: 既定 1.0 のまま。
+ *   現在の gemini-4-hydrogen でも、この設定のまま受入確認をした。要件定義 §5.5）
  * - 決定性は「2回読み照合」（§8.5.4）で担保する
  */
 
@@ -284,7 +285,7 @@ export class CallBudgetExhaustedError extends Error {
  * 1リクエスト 180 秒 × 呼び出し上限 18 回だけでもワークフローの timeout-minutes: 20 を
  * 大きく超えうる。ジョブが強制終了されるとレポートも Step Summary も残らず、
  * 「何が起きたか分からないまま古いダイヤが残る」という最も観測しにくい失敗になる。
- * 締切前に打ち切って needs_review へ収束させ、必ず記録を残す。
+ * 締切前に打ち切って、読めなかった分を取り込まずに警告へ落とし、必ず記録を残す。
  */
 export class RunDeadlineExceededError extends Error {
   constructor() {
@@ -413,7 +414,7 @@ export class OcrClient {
         thinkingConfig: { thinkingLevel: SDK_THINKING_LEVEL[spec.thinkingLevel] },
         mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
         abortSignal: AbortSignal.timeout(requestTimeoutMs),
-        // temperature / topP / topK は指定しない（Gemini 3 公式推奨: 既定 1.0 のまま）
+        // temperature / topP / topK は指定しない（既定 1.0 のまま。理由は冒頭のコメント）
       },
     })
     const text = res.text
@@ -610,6 +611,21 @@ export class OcrClient {
   }
 }
 
+/**
+ * 締切か呼び出し上限のために、これ以上 Gemini を呼ばずに読み取りを見送るときの理由。見送らないなら null。
+ * 締切を先に見る。イベントの画像と学年暦の両方が使う（index.ts）。
+ * 文は「〜読み取りをスキップしました」で終わる。イベントの側は、後ろに再試行の案内と元画像を足す
+ */
+export function ocrSkipReason(
+  client: Pick<OcrClient, 'deadlineExceeded' | 'budgetExhausted' | 'budgetReason'>,
+): string | null {
+  if (client.deadlineExceeded) {
+    return `実行時間の上限（${Math.round(CONFIG.runDeadlineMs / 60000)}分）に達したため読み取りをスキップしました`
+  }
+  if (client.budgetExhausted) return `${client.budgetReason}読み取りをスキップしました`
+  return null
+}
+
 // ---------------------------------------------------------------------------
 // 読み取りの種類（プロンプト・スキーマ・応答の検証）
 // ---------------------------------------------------------------------------
@@ -677,7 +693,7 @@ export const ACADEMIC_SCHEMA: Schema = {
       type: Type.ARRAY,
       // maxItems は付けない。2026-11-08〜12 の切り分け（tools/academic-diag.ts）で、maxItems: '80' を付けると
       // 入力（PDF・PNG・テキストのみ）にかかわらず 400 INVALID_ARGUMENT が返り、外すか '2' にすると通った
-      // （gemini-3.6-flash で確認。本番の 3.7 は高負荷で同じ比較ができていないが、本番スキーマで 400 になる症状は同じ）。
+      // （gemini-3.6-flash で確認。当時の本番の 3.7 は高負荷で同じ比較ができていないが、本番スキーマで 400 になる症状は同じ）。
       // 件数の上限は academicCalendarSchema の .max(80) と toAcademicDays の academicMaxDaysPerYear で検査する
       items: {
         type: Type.OBJECT,

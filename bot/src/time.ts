@@ -1,9 +1,6 @@
 /**
  * JST 固定の日時ユーティリティ（NFR-6）。
  * 素の `new Date()` 比較は使わず、日付判定はすべてここを経由する。
- *
- * ※要件定義 §7.1 のファイル一覧には無いが、「すべての日付判定を JST に統一する」という
- *   NFR-6 を1箇所に閉じ込めるために追加した小モジュール。
  */
 
 import dayjs from 'dayjs'
@@ -100,5 +97,3 @@ export function isBefore(a: string, b: string): boolean {
 export function isAfter(a: string, b: string): boolean {
   return parseDate(a).isAfter(parseDate(b), 'day')
 }
-
-export { dayjs }

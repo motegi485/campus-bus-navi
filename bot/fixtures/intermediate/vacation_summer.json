@@ -1,5 +1,5 @@
 {
-  "_comment": "fixtures/intermediate 用。0817-.jpg（2026年8月17日～9月23日 夏季休業ダイヤ）の中間構造。images/0817--1024x724.jpg から手動転記した（要目視照合）。この画像は『松永発｜時｜大学発』の共有『時』列レイアウトで、平日と土・日・祝の2表が左右に並ぶ。assemble() が timetable_vacation_summer_weekday / _holiday を生成できることの検証に使う。",
+  "_comment": "fixtures/intermediate 用。0817-.jpg（2026年8月17日～9月23日 夏季休業ダイヤ）の中間構造。images/0817--1024x724.jpg から手動転記し、実 OCR の読みが完全一致することで照合した（gemini-3.6-flash: BACKEND_REQUIREMENTS.md の fixture 表、gemini-4-hydrogen: verification.md の 2026-11-28 の記録で 2 回読みが一致）。この画像は『松永発｜時｜大学発』の共有『時』列レイアウトで、平日と土・日・祝の2表が左右に並ぶ。assemble() が timetable_vacation_summer_weekday / _holiday を生成できることの検証に使う。",
   "day_types": [
     {
       "label": "平日",

@@ -458,6 +458,52 @@ export type AcademicResult =
   | { fiscalYear: string; status: 'unchanged'; link: AcademicLink; check: StateFetchCheck }
   | { fiscalYear: string; status: 'failed'; link: AcademicLink; reason: string; pending: boolean; pendingSha256?: string; retry: boolean }
 
+/** 読み取らない決定（unchanged・failed）を、そのまま結果に写す */
+export function academicResultWithoutRead(decision: Exclude<AcademicDecision, { action: 'read' }>): AcademicResult {
+  if (decision.action === 'unchanged') {
+    return { fiscalYear: decision.fiscalYear, status: 'unchanged', link: decision.link, check: decision.check }
+  }
+  return {
+    fiscalYear: decision.fiscalYear,
+    status: 'failed',
+    link: decision.link,
+    reason: decision.reason,
+    pending: decision.pending,
+    ...(decision.pendingSha256 ? { pendingSha256: decision.pendingSha256 } : {}),
+    retry: true,
+  }
+}
+
+/**
+ * 読む決定（read）の結果。読み取った学年暦（calendar）か、読めなかった・読まなかった理由（reason）を受け取る。
+ * 読めなかったとき・toAcademicDays の検査に落ちたときは、差し替え後の版を pending にして翌日も読み直す
+ */
+export function academicReadResult(
+  decision: Extract<AcademicDecision, { action: 'read' }>,
+  read: { calendar: RawAcademicCalendar } | { reason: string },
+): AcademicResult {
+  const failed = (reason: string): AcademicResult => ({
+    fiscalYear: decision.fiscalYear,
+    status: 'failed',
+    link: decision.link,
+    reason,
+    pending: true,
+    pendingSha256: decision.pdf.sha256,
+    retry: true,
+  })
+  if ('reason' in read) return failed(read.reason)
+  const checked = toAcademicDays(Number(decision.fiscalYear), read.calendar)
+  if (!checked.ok) return failed(checked.reason)
+  return {
+    fiscalYear: decision.fiscalYear,
+    status: 'accepted',
+    link: decision.link,
+    pdf: decision.pdf,
+    days: checked.days,
+    reason: decision.reason,
+  }
+}
+
 /** 取り込み内容が変わった年度（レポート用） */
 export interface AcademicUpdate {
   fiscalYear: string

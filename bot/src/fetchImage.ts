@@ -2,7 +2,8 @@
  * FR-5: 画像取得。
  * リサイズ版サフィックス（例 `-724x1024`）が付いた URL は原寸を先に試し、非200ならリンク記載 URL に戻す。
  * 一時的な失敗（ネットワーク層の失敗・5xx）は各候補を 1 回だけ取り直す（fetchWithRetry）。
- * Content-Type が image 以外・10MB 超は needs_review（黙って進めない）。
+ * Content-Type が image 以外・中身が JPEG / PNG でない・10MB 超の応答は採らずに次の候補を試し、
+ * どの候補も取れなければ取得失敗（ok: false）を返す（黙って進めない。呼び出し側が取り込みの失敗として扱う）。
  * 取得先は CONFIG.allowedImageHostSuffixes に限定する（リダイレクト先も fetchPage 側で検査）。
  */
 

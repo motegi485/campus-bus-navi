@@ -143,7 +143,7 @@ export async function fetchHolidays(today: string = todayJst()): Promise<Holiday
       const sha256 = createHash('sha256').update(buffer).digest('hex')
 
       // 冪等性（NFR-1）: 内容が変わっていなければ holidays.json を書き換えない。
-      // 毎回 fetched_at を更新すると、データ変更が無い日でも差分が出て PR が作られてしまう。
+      // 毎回 fetched_at を更新すると、データ変更が無い日でも差分が出てコミットが作られてしまう。
       if (cached && cached.source_sha256 === sha256) {
         checkCoverage(cached.holidays, warnings, today)
         return {

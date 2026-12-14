@@ -8,6 +8,8 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  academicReadResult,
+  academicResultWithoutRead,
   detectAcademicChanges,
   extractAcademicCalendarLinks,
   fiscalYearOf,
@@ -291,6 +293,65 @@ describe('読み取り結果の検証（toAcademicDays）', () => {
         { date: '2026-11-07', kind: '曜日調整日', note: '曜日調整日(火曜日の授業を実施)' },
         { date: '2026-11-14', kind: '授業日', note: '' },
       ],
+    })
+  })
+})
+
+// 2026-12-13 の監査の F087: index.ts の main() はテストできないので、結果の組み立てを純関数に切り出した
+describe('読み取りの結果の組み立て（academicResultWithoutRead / academicReadResult）', () => {
+  const READ = { fiscalYear: '2026', action: 'read' as const, link: link(), pdf: pdf('sha-replaced'), reason: '学年暦の内容が差し替えられました' }
+
+  it('unchanged は検証子と確認日をそのまま写す', () => {
+    const check = { etag: '"e"', last_modified: 'x', checked_at: '2026-11-02' }
+    expect(academicResultWithoutRead({ fiscalYear: '2026', action: 'unchanged', link: link(), check, reason: 'r' })).toEqual({
+      fiscalYear: '2026',
+      status: 'unchanged',
+      link: link(),
+      check,
+    })
+  })
+
+  it('failed は pending と差し替え後の SHA-256 を写し、翌日も試す（retry）', () => {
+    expect(
+      academicResultWithoutRead({ fiscalYear: '2026', action: 'failed', link: link(), reason: '取得できません', pending: true, pendingSha256: 'sha-p' }),
+    ).toEqual({ fiscalYear: '2026', status: 'failed', link: link(), reason: '取得できません', pending: true, pendingSha256: 'sha-p', retry: true })
+    // SHA-256 が分からないときは項目を付けない
+    const withoutSha = academicResultWithoutRead({ fiscalYear: '2026', action: 'failed', link: link(), reason: 'r', pending: false })
+    expect(withoutSha).toEqual({ fiscalYear: '2026', status: 'failed', link: link(), reason: 'r', pending: false, retry: true })
+    expect('pendingSha256' in withoutSha).toBe(false)
+  })
+
+  it('読めなかった・読まなかったときは、今回の PDF を pending にした failed', () => {
+    expect(academicReadResult(READ, { reason: 'SKIP_OCR=1 のため読み取りませんでした' })).toEqual({
+      fiscalYear: '2026',
+      status: 'failed',
+      link: link(),
+      reason: 'SKIP_OCR=1 のため読み取りませんでした',
+      pending: true,
+      pendingSha256: 'sha-replaced',
+      retry: true,
+    })
+  })
+
+  it('toAcademicDays の検査に落ちたら、その理由で pending の failed', () => {
+    const result = academicReadResult(READ, { calendar: { ...EXPECTED_2026, fiscal_year: 2025 } })
+    expect(result).toMatchObject({ status: 'failed', pending: true, pendingSha256: 'sha-replaced', retry: true })
+    if (result.status !== 'failed') return
+    expect(result.reason).toBe('読み取った年度（2025）がリンクの年度（2026）と一致しません')
+  })
+
+  it('検査を通れば accepted で、日付に直した日と PDF を持つ', () => {
+    const result = academicReadResult(READ, { calendar: EXPECTED_2026 })
+    const checked = toAcademicDays(2026, EXPECTED_2026)
+    expect(checked.ok).toBe(true)
+    if (!checked.ok) return
+    expect(result).toEqual({
+      fiscalYear: '2026',
+      status: 'accepted',
+      link: link(),
+      pdf: pdf('sha-replaced'),
+      days: checked.days,
+      reason: '学年暦の内容が差し替えられました',
     })
   })
 })

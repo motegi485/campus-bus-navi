@@ -56,7 +56,7 @@ export type LinkKind = 'regular' | 'vacation' | 'event' | 'needs_review'
 /** 分類結果を載せたリンク情報 */
 export interface ClassifiedLink extends LinkInfo {
   kind: LinkKind
-  /** 正規化後の lineText（分類に使った文字列。ログ・PR 表示用） */
+  /** 正規化後の lineText（分類に使った文字列。ログ・レポート表示用） */
   normalizedLine: string
   /** vacation のみ */
   season?: Season
@@ -66,9 +66,9 @@ export interface ClassifiedLink extends LinkInfo {
   end?: string
   /** event の適用日（複数可） YYYY-MM-DD */
   dates?: string[]
-  /** event の見出しラベル（lineText 由来。PR 表示・OCR ラベル欠損時のフォールバック） */
+  /** event の見出しラベル（lineText 由来。レポート表示・OCR ラベル欠損時のフォールバック） */
   label?: string
-  /** 年が書かれておらず推定した場合 true（PR に「年推定」フラグ） */
+  /** 年が書かれておらず推定した場合 true（レポートの「年を推定した日付」に出す） */
   yearGuessed?: boolean
   /** needs_review の理由 */
   reason?: string
@@ -192,7 +192,7 @@ export interface RejectedImage {
 
 export interface StateSpecial {
   url: string
-  /** 掲示行のテキスト（PR 表示用） */
+  /** 掲示行のテキスト（レポート表示用） */
   line: string
   /** 特別ダイヤを適用する期間。過去日の切り捨ては calendar.ts が行う */
   period: { start: string; end: string }
@@ -345,16 +345,4 @@ export interface OverrideChange {
   op: 'add' | 'remove' | 'skip'
   id?: string
   reason?: string
-}
-
-export interface RunPlan {
-  files: FilePlan[]
-  overrideChanges: OverrideChange[]
-  nextOverrides: Record<string, string>
-  nextState: State
-  warnings: Warning[]
-  /** OCR 照合の集計（PR 本文の「検証」節） */
-  ocrStats: { matched: number; total: number; majority: number }
-  modelUsed: string
-  fallbackUsed: boolean
 }

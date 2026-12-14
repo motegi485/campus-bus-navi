@@ -853,7 +853,8 @@ function syncEventFiles(
  * イベントが中止・延期されると掲載行ごと消えるが、state に残ったままだと
  * その日に存在しない便を表示し続けてしまう。一方 1 回消えただけで撤去すると
  * ページ側の一時的な編集で有効なイベントを落とすため、CONFIG.eventMissingRunsBeforeRemoval 回
- * 連続で消えていることを確認してから撤去する。撤去は PR に載るので人のレビューを必ず通る。
+ * 連続で消えていることを確認してから撤去する。撤去は main へ自動で反映されるので、warn（event_removed）として
+ * 通知メールに必ず載せ、人が事後に確かめられるようにする。
  *
  * 延期（同じ URL のまま日付だけ変更）は「旧キーが消える → 新しい日付が新規イベントとして
  * 取り込まれる」の組み合わせで処理される。
@@ -900,7 +901,9 @@ export function reconcileEvents(
         message:
           `イベント（${entry.label || key} / ${entry.dates.join(', ')}）のリンクが ${count} 回連続で` +
           '掲載ページから見つかりませんでした。中止・延期と判断して override と時刻表ファイルを撤去します。' +
-          '実際には開催される場合は、この PR を取り込まずに掲載ページを確認してください。',
+          '実際には開催される場合は、掲載ページを確認し、calendar_rules.json の overrides にその日を手動で指定してください' +
+          '（例: timetable_special。手動の指定は Bot が変えません）。' +
+          'このコミットを revert しても、リンクが掲載ページに無いままなら次の実行で再び撤去されます。',
         url: entry.url,
       })
       retired.push(...entry.derived.filter((id) => /^timetable_event_\d{8}$/.test(id)))
@@ -933,11 +936,11 @@ export interface ApplySpecialsOptions {
 /**
  * 分類できなかった掲示（needs_review）のうち【期間の両端が読めているもの】を state に記録する。
  * calculateOverrides がこれを見て timetable_special の override を張り、アプリはその日
- * 発車時刻を出さずに大学ホームページへ誘導する。PR を見落としても誤った時刻を出さないための保険。
+ * 発車時刻を出さずに大学ホームページへ誘導する。人が通知メールを見落としても誤った時刻を出さないための保険。
  *
  * 【適用日リストではなく period を持つ理由】
  * 適用日を展開して持つと、日が進むたびに state.json が書き換わり
- * 「state だけが変わった PR」が期間中ずっと毎日立つ。過去日の切り捨ては
+ * 「state だけが変わったコミット」が期間中ずっと毎日できる。過去日の切り捨ては
  * calculateOverrides の put() が行うので、ここは掲示の内容だけを写し取る。
  *
  * 【前回の special を引き継ぐ条件・Codex レビュー FN-20260912-01】

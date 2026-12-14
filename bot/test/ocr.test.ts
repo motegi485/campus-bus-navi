@@ -10,8 +10,10 @@ import {
   OCR_PROMPT,
   OcrClient,
   normalizeIntermediate,
+  ocrSkipReason,
   withIrregularNotes,
 } from '../src/ocr.js'
+import { CONFIG } from '../src/config.js'
 import { looksLikeImage } from '../src/fetchImage.js'
 import type { Intermediate, IntermediateDayType } from '../src/types.js'
 
@@ -41,6 +43,29 @@ describe('OCR の実行時間の締切（F-021）', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+})
+
+// 2026-12-13 の監査の F087: イベントと学年暦が共有する、読み取りを見送る理由の文言（index.ts の文と同じであること）
+describe('読み取りを見送る理由（ocrSkipReason）', () => {
+  const minutes = Math.round(CONFIG.runDeadlineMs / 60000)
+
+  it('締切にも上限にも当たっていなければ null', () => {
+    expect(ocrSkipReason(new OcrClient('dummy-key', undefined, Date.now() + 60_000))).toBeNull()
+  })
+
+  it('締切を先に見る（上限にも当たっていても締切の文）', () => {
+    expect(ocrSkipReason({ deadlineExceeded: true, budgetExhausted: true, budgetReason: '上限のため' })).toBe(
+      `実行時間の上限（${minutes}分）に達したため読み取りをスキップしました`,
+    )
+  })
+
+  it('日次の上限に達したら、budgetReason に続けて書く', () => {
+    const client = new OcrClient('dummy-key', undefined, Date.now() + 60_000, CONFIG.geminiMaxCallsPerDay)
+    expect(client.budgetExhausted).toBe(true)
+    expect(ocrSkipReason(client)).toBe(
+      `Gemini の呼び出し上限（${CONFIG.geminiMaxCallsPerRun}回/実行・${CONFIG.geminiMaxCallsPerDay}回/日）に達したため読み取りをスキップしました`,
+    )
   })
 })
 

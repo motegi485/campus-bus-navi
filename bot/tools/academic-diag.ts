@@ -40,8 +40,9 @@ import { todayJst } from '../src/time.js'
  * - full    … 本番の ACADEMIC_SCHEMA（responseSchema）。2026-11-12 の修正で maxItems を外した後の現行版
  * - maxItems80 … 修正前のスキーマ（ACADEMIC_SCHEMA に maxItems: '80' を付け直したもの。400 の再現用）
  * - minimal … 型と required だけの responseSchema（maxItems・minimum・maximum を外す）
- * - json    … ACADEMIC_SCHEMA と同じ制約を、標準の JSON Schema として responseJsonSchema で渡す
- * - noMaxItems … ACADEMIC_SCHEMA から days の maxItems だけを外す
+ * - json    … 修正前の制約（maxItems: 80 を含む）を、標準の JSON Schema として responseJsonSchema で渡す
+ * - noMaxItems … ACADEMIC_SCHEMA から days の maxItems だけを外す。2026-11-12 の修正後は ACADEMIC_SCHEMA が
+ *               maxItems を持たないので、full（条件 7）と同じ内容になる（対照として残す。条件の番号は変えない）
  * - maxItems2  … ACADEMIC_SCHEMA の days の maxItems を '2'（時刻表のスキーマと同じ値）にする
  * - timetable  … 時刻表の INTERMEDIATE_SCHEMA（対照。本番で動いていたスキーマが今も受け付けられるか）
  * - none    … スキーマを付けない

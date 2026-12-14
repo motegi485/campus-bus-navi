@@ -621,6 +621,45 @@ describe('追加: 同じ画像 URL への 2 件目のリンクの行', () => {
     )
     expect(extractLinks(html, undefined, TODAY_OCT).warnings).toEqual([])
   })
+
+  // 同じ <p> の中で <br> に分かれた 2 件目は、以前は最初の区間を自分の行として読み、警告に出なかった
+  it('同じ <p> の別の <br> 区間に同じ画像へのリンクがあり、新しい今日以降の日付があれば possible_missed_dates', () => {
+    const html = box(
+      `<p>● 2026年10月10日（土） 公開講座 ${anchor('a')}<br>● 2026年10月17日（土） 公開講座 ${anchor('a')}</p>`,
+    )
+    const { links, warnings } = extractLinks(html, undefined, TODAY_OCT)
+    expect(links).toHaveLength(1)
+    expect(normalizeLineText(links[0]!.lineText)).toBe('● 2026年10月10日（土） 公開講座 時刻表はコチラ')
+    expect(warnings.map((w) => w.code)).toEqual(['possible_missed_dates'])
+    expect(warnings[0]!.message).toContain('「● 2026年10月17日（土） 公開講座 時刻表はコチラ」')
+  })
+
+  it('<br> で分かれたブロックでも、同じ区間のサムネイルと文字リンクは警告しない', () => {
+    const html = box(
+      `<p>● 2026年10月10日（土） 公開講座 ${anchor('a')} ${anchor('a', '時刻表はこちら（拡大）')}<br>● 2026年10月24日（土） 公開講座 ${anchor('b')}</p>`,
+    )
+    const { links, warnings } = extractLinks(html, undefined, TODAY_OCT)
+    expect(links.map((l) => normalizeLineText(l.lineText))).toEqual([
+      '● 2026年10月10日（土） 公開講座 時刻表はコチラ 時刻表はこちら（拡大）',
+      '● 2026年10月24日（土） 公開講座 時刻表はコチラ',
+    ])
+    expect(warnings).toEqual([])
+  })
+
+  // 番号は対象アンカーの中で数える。サムネイル（対象外）も数えると、1 件目の文字リンクが日付の無い区間を行にしてしまう
+  it('日付の区間にサムネイル、次の <br> 区間に文字リンクがあっても、1 件目の行は従来どおり日付の区間', () => {
+    const thumb = (name: string) => `<a href="${IMG(name)}"><img src="${IMG(name)}"></a>`
+    const html = box(
+      `<p>● 2026年10月10日（土） 公開講座 ${thumb('a')}<br>${anchor('a')}<br>● 2026年10月24日（土） 公開講座 ${anchor('b')}</p>`,
+    )
+    const { links, warnings } = extractLinks(html, undefined, TODAY_OCT)
+    expect(links.map((l) => normalizeLineText(l.lineText))).toEqual([
+      '● 2026年10月10日（土） 公開講座',
+      '● 2026年10月24日（土） 公開講座 時刻表はコチラ',
+    ])
+    // 文言の無いサムネイルには既存の possible_missed_link が出る（この修正とは別の判定）
+    expect(warnings.map((w) => w.code)).not.toContain('possible_missed_dates')
+  })
 })
 
 // ---------------------------------------------------------------------------

@@ -97,8 +97,12 @@ const OP_LABEL: Record<FilePlan['op'], string> = { create: '新規', update: '�
  * 外部由来の URL は `%0D` がデコードされて生の CR になり得るため、LF だけを見ていると
  * Showdown（CR を LF に正規化する）でメールの箇条書きが割れ、Actions のログでも行が分かれる。
  * その他の C0 制御文字と DEL も空白にする（表示されず、ログやメールの解釈を乱すだけなので）。
+ *
+ * index.ts の実行ログもこれを通す。改行が残ると、GitHub Actions は次の行の先頭の `::` を
+ * ワークフローコマンド（`::warning::`、`::add-mask::` など）として解釈し得る。
+ * 行頭は呼出し側の `[step]` や `  - ` で始まるので `::` にはならない。
  */
-function oneLine(value: string): string {
+export function oneLine(value: string): string {
   // eslint-disable-next-line no-control-regex
   return String(value).replace(/\r\n|[\r\n\u0085\u2028\u2029]/g, ' ').replace(/[\u0000-\u001f\u007f]/g, ' ')
 }
@@ -472,8 +476,11 @@ export function rollbackSection(): string[] {
     '   - `public/data/calendar_rules.json` の `overrides` に手動で `timetable_special` を',
     '     指定する（手動 override を Bot は書き換えない）。時刻を出さず大学ホームページへ誘導する。',
     '   - 急ぐ場合は GitHub の Actions 画面で `timetable-sync` を Disable する。',
-    '3. `bot/state.json` の該当キー（`regular` / `vacations.<season>` / `events.<日付>`）を',
+    '3. `bot/state.json` の該当キー（`regular` / `vacations.<season>`）を',
     '   削除するのは、**わざと読み直させたいとき**だけ。停止手段ではない。',
+    '   イベント（`events.<日付>`）は、時刻表ファイルが残っている間はキーを消しても読み直されない',
+    '   （人が置いたファイルとみなされ、手動 override が無ければその日は特別ダイヤになり、毎日 warn が届く）。',
+    '   イベントの誤りは時刻表ファイルを手で直す。',
     '',
   ]
 }

@@ -418,6 +418,14 @@ describe('取り消し手順の一貫性（S2-BOT-06）', () => {
     // 旧文面の危険な誘導が残っていないこと
     expect(text).not.toContain('消さないと再取得されない')
   })
+
+  it('イベントはキーの削除では読み直されないことを書く（2026-12-13 の監査の F106）', () => {
+    // state のどの derived にも無い既存の event ファイルは人の手置きとみなす（calendar.ts の isManualEventDate）。
+    // キーを消すと、その日は取得も OCR もされず（detectChanges）、特別ダイヤと warn になる（plan.ts）
+    expect(text).toContain('`regular` / `vacations.<season>`）を')
+    expect(text).toContain('`events.<日付>`）は、時刻表ファイルが残っている間はキーを消しても読み直されない')
+    expect(text).toContain('イベントの誤りは時刻表ファイルを手で直す')
+  })
 })
 
 describe('反映済みの知らせと取り消し手順は、本体ではなく末尾に置く', () => {

@@ -20,18 +20,19 @@ import { fetchPage } from './fetchPage.js'
 import { extractLinks, classifyLinks } from './extractLinks.js'
 import { fetchHolidays } from './holidays.js'
 import { detectChanges, sortOcrTargets } from './detectChanges.js'
-import { OcrClient } from './ocr.js'
+import { OcrClient, ocrSkipReason } from './ocr.js'
 import { buildPlan } from './plan.js'
 import {
+  academicReadResult,
+  academicResultWithoutRead,
   detectAcademicChanges,
   extractAcademicCalendarLinks,
-  toAcademicDays,
   type AcademicDecision,
   type AcademicLink,
   type AcademicResult,
 } from './academicCalendar.js'
 import { botOwnedEventIds, isManualEventDate, isPastOverrideCleanupOnly } from './calendar.js'
-import { buildAppliedFooter, buildReport, buildStepSummary, formatWarning, linkDates } from './report.js'
+import { buildAppliedFooter, buildReport, buildStepSummary, formatWarning, linkDates, oneLine } from './report.js'
 import {
   readState,
   writeState,
@@ -52,21 +53,12 @@ const isDryRun = process.env.DRY_RUN === '1'
 const today = todayJst()
 
 /**
- * ログ 1 件を 1 行に収める。
- *
- * 警告や検証失敗の文には、大学ページの URL や OCR のラベルなど外部由来の文字列が入る。
- * 改行（CR・NEL・U+2028/2029 を含む）が残ると、GitHub Actions は次の行の先頭の `::` を
- * ワークフローコマンド（`::warning::`、`::add-mask::` など）として解釈し得るため、
- * 改行と制御文字を空白へ畳む。行頭は呼出し側の `[step]` や `  - ` で始まるので `::` にはならない。
+ * ログ 1 件を 1 行で出す。警告や検証失敗の文には、大学ページの URL や OCR のラベルなど
+ * 外部由来の文字列が入るので、改行と制御文字を oneLine（report.ts）で空白へ畳む
  */
-function singleLine(value: string): string {
-  // eslint-disable-next-line no-control-regex
-  return value.replace(/\r\n|[\r\n\u0085\u2028\u2029]/g, ' ').replace(/[\u0000-\u001f\u007f]/g, ' ')
-}
-
 function log(step: string, message: string, detail?: unknown): void {
   const suffix = detail === undefined ? '' : ` ${JSON.stringify(detail)}`
-  console.log(`[${step}] ${singleLine(message)}${suffix}`)
+  console.log(`[${step}] ${oneLine(message)}${suffix}`)
 }
 
 function summary(lines: string[]): void {
@@ -210,7 +202,7 @@ async function main(): Promise<void> {
         )
       }
     } else {
-      // 締切はプロセス開始基準。ジョブが強制終了される前に needs_review へ収束させる。
+      // 締切はプロセス開始基準。ジョブが強制終了される前に、読めなかった分を取り込まずに警告へ落とす。
       // 同じ日に既に使った回数を渡し、本番の再実行が無料枠の RPD を超えないようにする。
       // 持ち越せるのは main に入った state.json の分だけ（ドライラン・開発ツール・state が main に
       // 入らなかった実行の分は数えない。最後の歯止めは Gemini 側の RPD の 429。ocr.ts の dailyQuotaHit）
@@ -223,21 +215,12 @@ async function main(): Promise<void> {
   if (ocrClient) {
     for (const decision of ocrTargets) {
       if (!decision.image) continue
-      if (ocrClient.deadlineExceeded) {
-        ocrFailures.set(
-          decision.key,
-          `実行時間の上限（${Math.round(CONFIG.runDeadlineMs / 60000)}分）に達したため読み取りをスキップしました。翌日の実行で再試行されます（元画像: ${decision.imageUrl}）`,
-        )
-        log('ocr', `${decision.key}: 実行時間の上限に達したためスキップします`)
-        continue
-      }
-      if (ocrClient.budgetExhausted) {
-        // 無料枠を使い切った残りは「読めなかった」として顕在化させる（古いデータは触らない）
-        ocrFailures.set(
-          decision.key,
-          `${ocrClient.budgetReason}読み取りをスキップしました。翌日の実行で再試行されます（元画像: ${decision.imageUrl}）`,
-        )
-        log('ocr', `${decision.key}: ${ocrClient.budgetReason}スキップします`)
+      // 締切・無料枠を使い切った残りは「読めなかった」として顕在化させる（古いデータは触らない）
+      const skipReason = ocrSkipReason(ocrClient)
+      if (skipReason) {
+        ocrFailures.set(decision.key, `${skipReason}。翌日の実行で再試行されます（元画像: ${decision.imageUrl}）`)
+        const cause = ocrClient.deadlineExceeded ? '実行時間の上限に達したため' : ocrClient.budgetReason
+        log('ocr', `${decision.key}: ${cause}スキップします`)
         continue
       }
       ocrStats.total += 1
@@ -257,70 +240,39 @@ async function main(): Promise<void> {
 
   // ---- 7'. 学年暦の読み取り（FR-13）。event の後に読む（event のほうが適用日が近いため） ----
   const academicResults: AcademicResult[] = []
+  // 結果の組み立て（unchanged・failed の写し、読めなかったときの pending、toAcademicDays の検査）は
+  // academicCalendar.ts の純関数にある。ここに残すのは OCR の呼び出しとログだけ
   for (const decision of academicDecisions) {
-    if (decision.action === 'unchanged') {
-      academicResults.push({ fiscalYear: decision.fiscalYear, status: 'unchanged', link: decision.link, check: decision.check })
+    if (decision.action !== 'read') {
+      academicResults.push(academicResultWithoutRead(decision))
       continue
     }
-    if (decision.action === 'failed') {
-      academicResults.push({
-        fiscalYear: decision.fiscalYear,
-        status: 'failed',
-        link: decision.link,
-        reason: decision.reason,
-        pending: decision.pending,
-        ...(decision.pendingSha256 ? { pendingSha256: decision.pendingSha256 } : {}),
-        retry: true,
-      })
-      continue
-    }
-    const fail = (reason: string): void => {
-      academicResults.push({
-        fiscalYear: decision.fiscalYear,
-        status: 'failed',
-        link: decision.link,
-        reason,
-        pending: true,
-        pendingSha256: decision.pdf.sha256,
-        retry: true,
-      })
-      log('academicCalendar', `${decision.fiscalYear}年度: 失敗 — ${reason}`)
-    }
+    let result: AcademicResult
+    let attempts = ''
+    const skipReason = ocrClient ? ocrSkipReason(ocrClient) : null
     if (!ocrClient) {
-      fail(skipOcr ? 'SKIP_OCR=1 のため読み取りませんでした' : 'GEMINI_API_KEY が無いため読み取りませんでした')
-      continue
+      result = academicReadResult(decision, {
+        reason: skipOcr ? 'SKIP_OCR=1 のため読み取りませんでした' : 'GEMINI_API_KEY が無いため読み取りませんでした',
+      })
+    } else if (skipReason) {
+      result = academicReadResult(decision, { reason: skipReason })
+    } else {
+      log('academicCalendar', `${decision.fiscalYear}年度: ${decision.link.url} を読み取ります（${decision.reason}）`)
+      const outcome = await ocrClient.readAcademicCalendar(decision.pdf.buffer)
+      result = academicReadResult(
+        decision,
+        outcome.ok && outcome.calendar
+          ? { calendar: outcome.calendar }
+          : { reason: outcome.reason ?? '学年暦の読み取りに失敗しました' },
+      )
+      attempts = `${outcome.attempts}回読み${outcome.majority ? '・多数決採用' : '・一致'}`
     }
-    if (ocrClient.deadlineExceeded) {
-      fail(`実行時間の上限（${Math.round(CONFIG.runDeadlineMs / 60000)}分）に達したため読み取りをスキップしました`)
-      continue
+    academicResults.push(result)
+    if (result.status === 'failed') {
+      log('academicCalendar', `${decision.fiscalYear}年度: 失敗 — ${result.reason}`)
+    } else if (result.status === 'accepted') {
+      log('academicCalendar', `${decision.fiscalYear}年度: 成功（${attempts}、${result.days.length} 日）`)
     }
-    if (ocrClient.budgetExhausted) {
-      fail(`${ocrClient.budgetReason}読み取りをスキップしました`)
-      continue
-    }
-    log('academicCalendar', `${decision.fiscalYear}年度: ${decision.link.url} を読み取ります（${decision.reason}）`)
-    const outcome = await ocrClient.readAcademicCalendar(decision.pdf.buffer)
-    if (!outcome.ok || !outcome.calendar) {
-      fail(outcome.reason ?? '学年暦の読み取りに失敗しました')
-      continue
-    }
-    const checked = toAcademicDays(Number(decision.fiscalYear), outcome.calendar)
-    if (!checked.ok) {
-      fail(checked.reason)
-      continue
-    }
-    academicResults.push({
-      fiscalYear: decision.fiscalYear,
-      status: 'accepted',
-      link: decision.link,
-      pdf: decision.pdf,
-      days: checked.days,
-      reason: decision.reason,
-    })
-    log(
-      'academicCalendar',
-      `${decision.fiscalYear}年度: 成功（${outcome.attempts}回読み${outcome.majority ? '・多数決採用' : '・一致'}、${checked.days.length} 日）`,
-    )
   }
 
   if (ocrClient) {
@@ -495,9 +447,9 @@ async function main(): Promise<void> {
   if (hasWarn) {
     console.warn('[warn] 要手動確認があります（通知メールの「⚠ 要手動確認」節と同じ内容）:')
     for (const warning of warnings.filter((w) => w.level === 'warn')) {
-      console.warn(`  - ${singleLine(formatWarning(warning))}`)
+      console.warn(`  - ${oneLine(formatWarning(warning))}`)
     }
-    for (const failure of planned.validationFailures) console.warn(`  - ${singleLine(failure)}`)
+    for (const failure of planned.validationFailures) console.warn(`  - ${oneLine(failure)}`)
   }
 }
 

@@ -392,6 +392,13 @@ describe('掲載から消えたイベントの撤去（F-002）', () => {
     expect(result.state.events!['2026-08-23']).toBeUndefined()
     expect(result.retired).toEqual(derived)
     expect(warnings.map((w) => w.code)).toContain('event_removed')
+    // 自動適用なので PR を前提にせず、手動の指定へ案内する（2026-12-13 の監査の F094）。
+    // 入力の state（missing_count = しきい値 − 1）は、撤去のコミットを revert したときに戻る state と同じ。
+    // そこから同じ結果になることが、警告文の「revert しても…再び撤去されます」の裏づけ
+    const removed = warnings.find((w) => w.code === 'event_removed')!
+    expect(removed.message).not.toContain('PR')
+    expect(removed.message).toContain('手動で指定')
+    expect(removed.message).toContain('revert しても')
   })
 
   it('抽出が失敗した実行では回数を進めない', () => {

@@ -77,7 +77,7 @@ function buildTimetable(id: string, name: string, dayType: IntermediateDayType):
 export interface AssembleOutput {
   fileName: string
   timetable: Timetable
-  /** 判定に使ったラベル（PR 表示用） */
+  /** 判定に使ったラベル（レポート表示用） */
   label: string
 }
 

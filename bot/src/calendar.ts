@@ -197,7 +197,7 @@ export function calculateOverrides(input: CalendarInput): CalendarResult {
     }
     if (O[key] !== value) {
       // 削除と同じく恒久記録する。記録しないと Bot が毎回この日付を再計算しては
-      // 「手動と衝突」を報告し続け、PR に同じ警告が出続けてレビューの妨げになる。
+      // 「手動と衝突」を報告し続け、通知メールに同じ警告が出続けて確認の妨げになる。
       if (!isBefore(key, today)) suppressed[key] = value
       warnings.push({
         level: 'warn',
@@ -379,7 +379,7 @@ export function calculateOverrides(input: CalendarInput): CalendarResult {
   const nextOverrides: Record<string, string> = {}
   for (const date of Object.keys(merged).sort()) nextOverrides[date] = merged[date]!
 
-  // 差分（PR 表示用）
+  // 差分（レポート表示用）
   for (const [date, id] of Object.entries(nextOverrides)) {
     if (!(date in O)) changes.push({ date, op: 'add', id })
     else if (O[date] !== id) changes.push({ date, op: 'add', id, reason: `変更（${O[date]} → ${id}）` })
