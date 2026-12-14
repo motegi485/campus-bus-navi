@@ -74,7 +74,7 @@ export function FullTimetableSheet({
   // 方向・日付・便一覧・読み込み状態が変わった最初の描画から旧選択を使わせない。
   const selectMode = open && selectionKey === contextKey && reminderReady && reminderLoadState === 'ok'
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
-  const rootRef = useOverlayA11y(open, { covered: false, onEscape: onClose })
+  const rootRef = useOverlayA11y(open, { onEscape: onClose })
   const grabberRef = useRef<HTMLDivElement>(null)
   // 1024px以上は下からのシートではなく中央モーダル（見た目の入れ物だけの
   // 切替。背面スクロールロック・Escape・背景タップ・×ボタンで閉じる・

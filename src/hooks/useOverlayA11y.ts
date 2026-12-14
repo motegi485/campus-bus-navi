@@ -30,20 +30,18 @@ const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
 interface Options {
-  /** 開いていても上に別のオーバーレイが重なっている間は true（inert にする） */
-  covered?: boolean
   /** Escape キーで閉じる */
   onEscape?: () => void
 }
 
 /**
  * 返した ref をオーバーレイのルート要素に付ける。
- * - 閉じている / 上に別のオーバーレイが重なっている間は inert
+ * - 閉じている間は inert
  * - 開いた直後に内部の最初の操作要素へフォーカスを移す
  * - 閉じたら開く前にフォーカスがあった要素へ戻す
  */
 export function useOverlayA11y(open: boolean, options: Options = {}) {
-  const { covered = false, onEscape } = options
+  const { onEscape } = options
   const rootRef = useRef<HTMLDivElement>(null)
   const restoreRef = useRef<HTMLElement | null>(null)
   const wasOpenRef = useRef(open)
@@ -57,8 +55,8 @@ export function useOverlayA11y(open: boolean, options: Options = {}) {
   }, [open])
 
   useEffect(() => {
-    setInert(rootRef.current, !open || covered)
-  }, [open, covered])
+    setInert(rootRef.current, !open)
+  }, [open])
 
   useEffect(() => {
     const wasOpen = wasOpenRef.current
@@ -89,11 +87,11 @@ export function useOverlayA11y(open: boolean, options: Options = {}) {
   }, [open])
 
   useEffect(() => {
-    if (!open || covered || !onEscape) return
+    if (!open || !onEscape) return
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onEscape() }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [open, covered, onEscape])
+  }, [open, onEscape])
 
   return rootRef
 }

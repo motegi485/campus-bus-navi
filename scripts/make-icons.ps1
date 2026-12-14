@@ -1,4 +1,5 @@
 ﻿# アプリアイコン生成スクリプト
+# 透過のある原本は白へ合成する
 # 元画像の「ほぼ白」背景を純白へ平坦化し、any 用 (192/512) と maskable 用 (512, 80% 縮小＋白余白) を出力する
 # 使い方（リポジトリ直下で）: .\scripts\make-icons.ps1 -Source design\icons\bus-icon.png -OutDir public\icons
 # 詳細は project_knowledge/architecture/pwa-and-deployment.md の「アプリアイコン」を参照
@@ -29,6 +30,13 @@ $src.UnlockBits($sd)
 $changed = 0
 for ($i = 0; $i -lt $bytes.Length; $i += 4) {
   # BGRA 並び
+  # 透過のある画素は、閾値の判定より前に白い地へ合成する（出力のキャンバスは白なので、透明は白として扱う）
+  $a = [int]$bytes[$i + 3]
+  if ($a -lt 255) {
+    for ($k = 0; $k -lt 3; $k++) {
+      $bytes[$i + $k] = [byte][math]::Round(([int]$bytes[$i + $k] * $a + 255 * (255 - $a)) / 255)
+    }
+  }
   if ($bytes[$i] -ge $WhiteThreshold -and $bytes[$i + 1] -ge $WhiteThreshold -and $bytes[$i + 2] -ge $WhiteThreshold) {
     if ($bytes[$i] -ne 255 -or $bytes[$i + 1] -ne 255 -or $bytes[$i + 2] -ne 255) { $changed++ }
     $bytes[$i] = 255; $bytes[$i + 1] = 255; $bytes[$i + 2] = 255

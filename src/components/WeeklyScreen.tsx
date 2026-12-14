@@ -13,6 +13,7 @@ import { EndOfServiceCard } from './EndOfServiceCard'
 import { SpecialScheduleCard } from './SpecialScheduleCard'
 import { StatusIcon, RetryButton, Spinner } from './StatusParts'
 import { fs } from '../utils/fontScale'
+import { parseHHmmToMinutes } from '../utils/parseTime'
 
 const DAYS_JA = ['日', '月', '火', '水', '木', '金', '土']
 
@@ -233,8 +234,8 @@ function DayDetailView({
     nowMinutes === null
       ? undefined
       : schedule.find(bus => {
-          const [h, m] = bus.departure.split(':')
-          return Number(h) * 60 + Number(m) > nowMinutes
+          const minutes = parseHHmmToMinutes(bus.departure)
+          return minutes !== null && minutes > nowMinutes
         })?.departure
 
   let body: React.ReactNode

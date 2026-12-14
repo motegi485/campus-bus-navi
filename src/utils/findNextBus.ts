@@ -69,7 +69,7 @@ export function countRemainingBuses(
 export function findUpcomingBuses(
   schedule: ScheduleEntry[],
   nextIndex: number,
-  count = 4
+  count: number
 ): ScheduleEntry[] {
   return schedule.slice(nextIndex + 1, nextIndex + 1 + count)
 }

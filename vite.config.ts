@@ -12,7 +12,6 @@ export default defineConfig({
       // prompt: 新バージョン検知時にToastで通知し、ユーザーの任意タイミングで更新させる
       // autoUpdate は操作中に強制更新される危険があるため使用しない
       registerType: 'prompt',
-      includeAssets: ['icons/*.png'],
       manifest: false, // public/manifest.json を直接使用
       workbox: {
         // 発車リマインダーの push 受信ハンドラ（public/push-sw.js）を、生成された SW へ
@@ -64,6 +63,12 @@ export default defineConfig({
   ],
   build: {
     outDir: 'dist',
+    // 同梱した依存（JS のチャンクに入った node_modules のパッケージ）の許諾表示を 1 ファイルに出す
+    // （Vite 組み込みの build.license。中身は Markdown）。既定の .vite/license.md は
+    // ドットで始まるフォルダを Pages が配るか確かめていないので使わない。拡張子を .json に
+    // しないこと（上の globPatterns に当たってプリキャッシュに入る）。
+    // Tailwind が生成する CSS と、sw.js に入る Workbox のランタイムは対象外。
+    license: { fileName: 'third-party-licenses.txt' },
   },
   define: {
     '__APP_VERSION__': JSON.stringify(packageJson.version),

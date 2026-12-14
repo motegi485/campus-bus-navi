@@ -4,7 +4,7 @@ import type { CalendarRules, Timetable, DiagramType } from '../types/timetable'
 import { resolveCalendar } from '../utils/resolveCalendar'
 import { normalizeTimetable } from '../utils/normalizeTimetable'
 import { fetchData } from '../utils/fetchData'
-import { resolveDiagramType } from '../components/DayBadge'
+import { resolveDiagramType } from '../utils/diagramType'
 
 /** 週間ダイヤの 1 日分 */
 export interface WeekDay {

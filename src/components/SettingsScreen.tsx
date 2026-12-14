@@ -246,7 +246,7 @@ export function SettingsScreen({
 
       {/* 選択サブスクリーン */}
       {selKey && (
-        <div ref={subRef} style={{ position: 'absolute', inset: 0, background: 'var(--bg-page)', transform: selKey ? 'translateX(0)' : 'translateX(100%)', transition: 'transform 0.3s cubic-bezier(.4,0,.2,1), background 0.35s', zIndex: 60, display: 'flex', flexDirection: 'column', overflow: 'hidden', touchAction: 'pinch-zoom' }}>
+        <div ref={subRef} style={{ position: 'absolute', inset: 0, background: 'var(--bg-page)', transition: 'background 0.35s', zIndex: 60, display: 'flex', flexDirection: 'column', overflow: 'hidden', touchAction: 'pinch-zoom' }}>
           <NavBar title={SELECTS[selKey].title} onBack={closeSelect} backLabel="設定" />
           <div style={{ flex: 1, overflowY: 'auto', overscrollBehavior: 'contain' }}>
             <div className="pc-bounded" style={{ minHeight: 'calc(100% + 1px)', padding: '20px 16px' }}>

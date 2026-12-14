@@ -116,13 +116,6 @@
   --icon-indigo-bg: #f0f4ff;  --icon-indigo-fg: #4f46e5;
   --icon-slate-bg:  #f4f4f8;  --icon-slate-fg:  #64748b;
   --icon-red-bg:    #fef2f2;  --icon-red-fg:    #ef4444;
-  --icon-pink-bg:   #fce7f3;  --icon-pink-fg:   #db2777;
-
-  /* ルート強調色（今後の発車バッジ・現在便ハイライト共通）。
-     campus側は既存の activeText と同値、station側は indigo-600 (#4f46e5) に統一。
-     実測: campus 6.78:1(自bg) / 7.68:1(--bg-card)、station 5.30:1(自bg) / 6.29:1(--bg-card)。 */
-  --route-tint-campus-bg:  #d1fae5;  --route-tint-campus-fg:  #065f46;
-  --route-tint-station-bg: #ede9fe; --route-tint-station-fg: #4f46e5;
 
   /* ── ルート追従の色（この :root の値は「大学発」）──
      松永発は下の [data-route="station_to_campus"] が同じ名前で上書きする。
@@ -206,8 +199,7 @@
   --tab-inactive-fg:    #6b7280;
   --tab-active-pill-bg: var(--bg-input);
 
-  /* ルート切替トグルの塗りつぶしノブ色（改修デザイン方針、C11）。
-     --route-tint-campus/station-fg（淡色バッジ用）とは別に、塗りつぶし用の濃色を持つ。 */
+  /* ルート切替トグルの塗りつぶしノブ色（改修デザイン方針、C11）。 */
   --route-solid-campus:  #22a559;
   --route-solid-station: #6366f1;
 
@@ -361,15 +353,6 @@
   --icon-indigo-bg: rgba(129, 140, 248, 0.16);  --icon-indigo-fg: #818cf8;
   --icon-slate-bg:  rgba(148, 163, 184, 0.16);  --icon-slate-fg:  #94a3b8;
   --icon-red-bg:    rgba(248, 113, 113, 0.16);  --icon-red-fg:    #f87171;
-  --icon-pink-bg:   rgba(244, 114, 182, 0.16);  --icon-pink-fg:   #f472b6;
-
-  /* ルート強調色（ダーク）。fg は emerald-300 / indigo-300（#6ee7b7 / #a5b4fc）。
-     bg は --icon-*-bg のような rgba(16%) 方式ではなく不透明値にしてある。
-     route-tint は11px/14pxの太字テキストを直接載せるため、背後の合成色に依存しない
-     opaque な値でないと 4.5:1 を保証できない（アイコンタイルは非文字3:1要件のみで済むため方式が異なる）。
-     実測: campus 7.98:1(自bg) / 9.63:1(--bg-card)、station 6.58:1(自bg) / 7.36:1(--bg-card)。 */
-  --route-tint-campus-bg:  #0f3d2e;  --route-tint-campus-fg:  #6ee7b7;
-  --route-tint-station-bg: #2e2a5c; --route-tint-station-fg: #a5b4fc;
 
   /* ルート追従の色（ダーク・大学発）。ライトと同じく文字用と非文字用を分ける。
      --route-solid をライトの #22a559 から一段明るくしてあるのは、円形ゲージの
@@ -399,8 +382,8 @@
 
   /* お知らせの種別タグ（ダーク）。--icon-*-bg のような 16% 透過方式だと、10px の文字が
      載る面の合成結果は --bg-card 上で important 4.21 / info 4.36 / event 4.14 と AA を割り、
-     未読カード（--news-unread-bg）上ではさらに下がる。--route-tint と同じく、文字を載せる
-     面は背後に依存しない不透明の濃色にし、文字は 300 系の明るい同系色にする。
+     未読カード（--news-unread-bg）上ではさらに下がる。そこで文字を載せる面は、
+     背後に依存しない不透明の濃色にし、文字は 300 系の明るい同系色にする。
      実測（自 bg 上）: important 7.72 / info 6.38 / change 8.95 / event 7.72。 */
   --news-tag-important-bg: #3f1f24;  --news-tag-important-fg: #fca5a5;
   --news-tag-info-bg:      #1e3a5f;  --news-tag-info-fg:      #93c5fd;
@@ -626,8 +609,7 @@ html.bounce-native .header-cushion {
    ── 2 種類ある ──
    .section-card … --bg-card のべた塗り面。ニュートラルな黒影 + ヘアライン境界。
    .hero-card    … グラデーションの主役カード。地の色を帯びた影を落とすため、
-                   グラデ始点（暗い側）の RGB を --hero-tint で JSX が渡す
-                   （RouteToggle の --toggle-tint と同じ分業）。
+                   グラデ始点（暗い側）の RGB を --hero-tint で JSX が渡す。
 
    両方に position: relative を置いているのは重なり順のため（重要）。次のバス
    カードは装飾の円を置くため元から positioned で、positioned 要素は後続の
@@ -705,118 +687,6 @@ html.bounce-native .header-cushion {
     inset 1px 1px 0 rgba(255, 255, 255, 0.28),
     inset -1px -1px 0 rgba(0, 0, 0, 0.18),
     inset 0 -4px 6px -4px rgba(0, 0, 0, 0.15);
-}
-
-/* ============================================================
-   すりガラス面（ヘッダー上のトグル・アイコンボタン）
-
-   backdrop-filter は Firefox の一部設定・古い WebView で無効になる。
-   その場合でもコントラストが落ちないよう、フォールバックは
-   「より不透明な白」にしてある（濃色ラベルとの比は上がる方向）。
-
-   ヘッダーは滑らかなグラデなので blur の視覚効果自体は小さく、
-   実質は色の半透明＋彩度強調。地図（乗り場マップの埋め込みiframe内側）では
-   使わないこと。
-
-   ── テーマで面の作りが違う ──
-   ライトは「透明な白ガラス」。地のグラデがそのまま透けるのが狙いで、暗い面は
-   使わない。未選択の白ラベルは地に対して 1.4〜4.0:1 と AA を満たさないが、
-   これは見た目を優先した意図的な選択（変更前の元デザインと同水準）。
-
-   ダークは「ルート色のスモークガラス」。ティント色は RouteToggle が
-   --toggle-tint / --toggle-tint-fb で route ごとに渡す。alpha 66% で
-   campus の最明 stop 上でも白ラベルが 4.85:1（station は 6.77:1）。
-   上に重ねる光沢グラデを上端 28% までに閉じてあるのは、文字に掛かると
-   campus が 3.56:1 まで落ちるため。可読性のための境界で、任意値ではない。
-
-   地図（乗り場マップの埋め込みiframe内側）では使わないこと。
-   ============================================================ */
-.frost-surface {
-  /* ライト。backdrop-filter 無効時は blur が効かないぶんを不透明度で補う */
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.04) 42%, rgba(255, 255, 255, 0.12) 100%),
-    rgba(255, 255, 255, 0.26);
-  border: 1px solid rgba(255, 255, 255, 0.48);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.55),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.14),
-    inset 0 2px 7px rgba(15, 23, 42, 0.14),
-    0 4px 14px rgba(0, 0, 0, 0.14);
-  transition: background-color 0.55s, border-color 0.35s, box-shadow 0.35s;
-}
-@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .frost-surface {
-    background:
-      linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.04) 42%, rgba(255, 255, 255, 0.12) 100%),
-      rgba(255, 255, 255, 0.18);
-    -webkit-backdrop-filter: blur(20px) saturate(180%);
-    backdrop-filter: blur(20px) saturate(180%);
-  }
-}
-
-/* ダーク: ルート色のスモークガラス。backdrop-filter は上の指定がそのまま残る */
-.dark .frost-surface {
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0) 28%),
-    var(--toggle-tint-fb, rgba(4, 71, 52, 0.74));
-  border: 1px solid rgba(255, 255, 255, 0.30);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.32),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.10),
-    inset 0 3px 9px rgba(0, 0, 0, 0.24),
-    0 5px 16px rgba(0, 0, 0, 0.22);
-}
-@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .dark .frost-surface {
-    background:
-      linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0) 28%),
-      var(--toggle-tint, rgba(4, 71, 52, 0.66));
-  }
-}
-
-/* ============================================================
-   トグルのノブ（位置とアニメーションは RouteToggle が inline で持つ）
-   ライトは白ガラス、ダークは黒ガラス（変更前の bg-black/50 の系譜）。
-   コントラストの評価は鏡面グラデの最も薄い部分（ライト 92% / ダーク 40%）で
-   行っている。
-   ============================================================ */
-.toggle-knob {
-  background: linear-gradient(180deg,
-    rgba(255, 255, 255, 0.98) 0%,
-    rgba(255, 255, 255, 0.92) 55%,
-    rgba(255, 255, 255, 0.95) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.85);
-  box-shadow:
-    0 6px 16px rgba(0, 0, 0, 0.22),
-    0 2px 5px rgba(0, 0, 0, 0.16),
-    inset 0 1px 0 rgba(255, 255, 255, 1),
-    inset 0 -2px 5px rgba(15, 23, 42, 0.10);
-}
-.dark .toggle-knob {
-  background: linear-gradient(180deg,
-    rgba(0, 0, 0, 0.40) 0%,
-    rgba(0, 0, 0, 0.54) 55%,
-    rgba(0, 0, 0, 0.48) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.20);
-  box-shadow:
-    0 6px 16px rgba(0, 0, 0, 0.40),
-    0 2px 5px rgba(0, 0, 0, 0.28),
-    inset 0 1px 0 rgba(255, 255, 255, 0.26),
-    inset 0 -2px 6px rgba(0, 0, 0, 0.34);
-}
-
-.frost-icon-btn {
-  background: rgba(255, 255, 255, 0.30);
-}
-@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .frost-icon-btn {
-    background: rgba(255, 255, 255, 0.24);
-    -webkit-backdrop-filter: blur(10px) saturate(160%);
-    backdrop-filter: blur(10px) saturate(160%);
-  }
-}
-.dark .frost-icon-btn {
-  background: rgba(0, 0, 0, 0.25);
 }
 
 /* ============================================================

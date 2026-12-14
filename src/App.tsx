@@ -37,7 +37,8 @@ import { SettingsScreen } from './components/SettingsScreen'
 import { HelpScreen } from './components/HelpScreen'
 import { Toast, useToast } from './components/Toast'
 import { UpdateBanner } from './components/UpdateBanner'
-import { DayBadge, diagramTypeLabel, resolveDiagramType } from './components/DayBadge'
+import { DayBadge, diagramTypeLabel } from './components/DayBadge'
+import { resolveDiagramType } from './utils/diagramType'
 import { MobilePwaGuide, shouldShowMobilePwaGuide } from './components/MobilePwaGuide'
 
 const DAYS_JA = ['日', '月', '火', '水', '木', '金', '土']

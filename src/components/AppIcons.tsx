@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react'
-import { GraduationCap, Signpost, Train, DesktopTower, Megaphone, CalendarMinus, Gear, Question, ArrowClockwise, ArrowsLeftRight, Palette, TextAa, Bell, Info, type IconProps } from '@phosphor-icons/react'
+import { GraduationCap, Signpost, Train, DesktopTower, Megaphone, CalendarMinus, Gear, Question, ArrowClockwise, ArrowsLeftRight, Palette, TextAa, Info, type IconProps } from '@phosphor-icons/react'
 
 /** メニュー・設定の共通アイコン。色は親から継承し、項目名はテキストで併記する。 */
 export type AppIcon = (props: IconProps) => ReactElement
@@ -14,7 +14,6 @@ export type IconTone =
   | 'indigo'
   | 'slate'
   | 'red'
-  | 'pink'
 
 export function IconGradCap(props: IconProps) {
   return <GraduationCap width={20} height={20} weight="regular" aria-hidden="true" style={{ display: 'block' }} {...props} />
@@ -62,10 +61,6 @@ export function IconContrast(props: IconProps) {
 
 export function IconFontSize(props: IconProps) {
   return <TextAa width={20} height={20} weight="regular" aria-hidden="true" style={{ display: 'block' }} {...props} />
-}
-
-export function IconBell(props: IconProps) {
-  return <Bell width={20} height={20} weight="bold" aria-hidden="true" style={{ display: 'block' }} {...props} />
 }
 
 export function IconInfo(props: IconProps) {

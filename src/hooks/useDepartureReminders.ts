@@ -27,6 +27,7 @@ import { clearPushMirror, writePushMirror, type MirroredReminder } from '../util
 /** 「何分前」の好みだけを残す。指定した便は当日限りなので保存しない */
 const LEAD_STORAGE_KEY = 'campusBusNaviReminderLead'
 
+// server/src/schedule.ts と public/push-sw.js の VALID_LEAD_MINUTES との一覧の一致は server/test のテストで確かめる
 export type ReminderLead = 5 | 10 | 15 | 20
 export const LEAD_OPTIONS: ReminderLead[] = [5, 10, 15, 20]
 const DEFAULT_LEAD: ReminderLead = 10
@@ -56,12 +57,6 @@ async function readError(response: Response): Promise<string> {
   return (detail as { error?: string } | null)?.error ?? `HTTP ${response.status}`
 }
 
-interface ServerReminder {
-  route: RouteKey
-  departure: string
-  leadMinutes: number
-}
-
 export function useDepartureReminders(params: {
   /** 端末の push エンドポイント。null なら通知がオフ */
   endpoint: string | null
@@ -85,7 +80,7 @@ export function useDepartureReminders(params: {
    * 直近の GET で得た「その日の全ルートぶん」。
    * push-sw のミラーは全ルートを持つ必要があるため、保存時に他ルートぶんを残せるよう控える。
    */
-  const allRef = useRef<ServerReminder[]>([])
+  const allRef = useRef<MirroredReminder[]>([])
   const contextKey = JSON.stringify([endpoint, dateKey, route])
   const contextRef = useRef(contextKey)
   contextRef.current = contextKey
@@ -121,7 +116,7 @@ export function useDepartureReminders(params: {
           const query = `?endpoint=${encodeURIComponent(endpoint)}&dateKey=${dateKey}`
           const res = await fetch(`/api/reminders${query}`, { cache: 'no-store' })
           if (!res.ok) throw new Error(String(res.status))
-          const body = await res.json() as { reminders?: ServerReminder[] }
+          const body = await res.json() as { reminders?: MirroredReminder[] }
           if (!isCurrent()) return
           const all = body.reminders ?? []
           const list = all.filter(r => r.route === route)
@@ -132,7 +127,7 @@ export function useDepartureReminders(params: {
             setLead(list[0].leadMinutes as ReminderLead)
           }
           setLoadState('ok')
-          void writePushMirror(dateKey, all as MirroredReminder[])
+          void writePushMirror(dateKey, all)
         } catch {
           if (!isCurrent()) return
           allRef.current = []
@@ -180,6 +175,17 @@ export function useDepartureReminders(params: {
         setError('現在の設定を読み込めていないため保存できません。再読み込みしてください')
         return Promise.resolve(false)
       }
+      // 便の集合もリード時間もサーバの値（直近の GET か保存の結果）と同じなら送らない。
+      // 変更系の要求は共有の日次上限を 1 件使うため
+      const current = allRef.current.filter(r => r.route === route)
+      const requested = new Set(departures)
+      if (
+        requested.size === current.length &&
+        current.every(r => requested.has(r.departure) && r.leadMinutes === lead)
+      ) {
+        setError(null)
+        return Promise.resolve(true)
+      }
       const generation = ++generationRef.current
       activeSaveRef.current = generation
       const isCurrent = () => mountedRef.current && contextRef.current === contextKey && generationRef.current === generation
@@ -195,12 +201,12 @@ export function useDepartureReminders(params: {
           if (!response.ok) throw new Error(await readError(response))
           if (!isCurrent()) return false
           setMarked(new Set(departures))
-          const next: ServerReminder[] = [
+          const next: MirroredReminder[] = [
             ...allRef.current.filter(r => r.route !== route),
             ...departures.map(departure => ({ route, departure, leadMinutes: lead })),
           ]
           allRef.current = next
-          void writePushMirror(dateKey, next as MirroredReminder[])
+          void writePushMirror(dateKey, next)
           return true
         } catch (e) {
           if (isCurrent()) setError(e instanceof Error ? e.message : String(e))

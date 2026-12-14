@@ -1,10 +1,6 @@
 import type { DiagramType } from '../types/timetable'
 import { fs } from '../utils/fontScale'
 
-// 種別の判定そのものは UI から独立した純関数として utils にある（server/ とも共有する）。
-// 既存の import 元を壊さないよう、ここから再エクスポートする。
-export { resolveDiagramType } from '../utils/diagramType'
-
 interface Props {
   type: DiagramType
 }
@@ -30,7 +26,8 @@ interface Props {
  *   vacation_weekday 5.78 ・ vacation_holiday 5.89 ・
  *   event 4.04 ・ closed 6.22 ・ special 5.36
  * 見た目を優先した配色で、WCAG AA の通常文字 4.5:1 を満たさない種別がある
- * （13px bold は large text の 3:1 の基準にも掛からない vacation のみ要注意）。
+ * （文字は 11.5px bold（下の fs(11.5)）で、large text の 3:1 の基準には当たらない。
+ * 3:1 にも届かない vacation は特に要注意）。
  *
  * 配色を変えるときは、必ずこの比を測り直すこと。
  * 詳細は project_knowledge/decisions/design-decisions.md の「色のコントラスト」を参照。

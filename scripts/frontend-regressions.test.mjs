@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, existsSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
+import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
@@ -332,6 +333,32 @@ test('GET失敗中は総入替保存せず、POST失敗時も既存の印とミ�
   assert.equal(mirrors.length, 1)
 })
 
+test('便の集合もリード時間もサーバの値と同じ保存は POST しない。リードだけ変えた保存は POST する', async t => {
+  const posts = calls => calls.filter(call => call.options?.method === 'POST').length
+  {
+    const { runner, calls, mirrors, hook, props } = reminderHarness(t)
+    runner.flush(hook, props); await tick()
+    calls[0].resolve(response({ reminders: [{ route: 'campus_to_station', departure: '08:10', leadMinutes: 10 }] }))
+    await tick(); let value = runner.flush()
+    assert.equal(await value.save(['08:10']), true)
+    assert.equal(posts(calls), 0)
+    assert.equal(mirrors.length, 1, '送らなかった保存はミラーを書かない')
+    value.changeLead(15); value = runner.flush()
+    const saved = value.save(['08:10'])
+    assert.equal(posts(calls), 1)
+    calls.at(-1).resolve(response({ ok: true }))
+    assert.equal(await saved, true)
+  }
+  {
+    const { runner, calls, hook, props } = reminderHarness(t)
+    runner.flush(hook, props); await tick()
+    calls[0].resolve(response({ reminders: [] }))
+    await tick(); const value = runner.flush()
+    assert.equal(await value.save([]), true)
+    assert.equal(posts(calls), 0)
+  }
+})
+
 test('お知らせの古い応答が後着しても最新の再取得を上書きしない', async t => {
   const runner = createRunner(), calls = []
   globals(t, { localStorage: storage(), fetch: () => { const pending = deferred(); calls.push(pending); return pending.promise } })
@@ -478,6 +505,45 @@ test('時刻表フックの日付跨ぎ: 取得が終わる前でも、前日に
   // 翌日分の対象日（10/16）と合わない日（10/17）へ進んだら、前日に取った時刻は出さない
   const skipped = await crossTo('2026-10-17T00:00')
   assert.equal(skipped.stale, true)
+})
+
+test('時刻表フックの日付跨ぎ: 日付が変わった最初の描画（effect の前）から、翌日分があれば今日分として出し、無ければ stale', async t => {
+  // 10/16 は上書きで休日ダイヤ。翌日分の取得を失敗させる場合（tomorrowTimetable が null）も試す
+  const rules = { ...weekdayRules(), overrides: { '2026-10-16': 'timetable_holiday' } }
+  const files = {
+    timetable_weekday: fixtureTimetable('timetable_weekday', ['08:10', '08:20'], ['08:35']),
+    timetable_holiday: fixtureTimetable('timetable_holiday', ['09:00'], ['09:30']),
+  }
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let failTomorrow = false
+  globals(t, {
+    localStorage: storage(), navigator: { onLine: true },
+    fetch: async url => {
+      if (url.includes('calendar_rules')) return response(rules)
+      const id = url.match(/timetables\/(\w+)\.json/)[1]
+      if (failTomorrow && id === 'timetable_holiday') throw new Error('offline')
+      return response(structuredClone(files[id]))
+    },
+  })
+  /** 10/15 23:59 に取り終えたあと、日付を 10/16 00:00 にして effect を走らせずに 1 回だけ描画する */
+  async function firstRenderAfterMidnight() {
+    const runner = createRunner(), { useTimetable } = loader(runner)('src/hooks/useTimetable.ts')
+    let now = dayjs('2026-10-15T23:59')
+    const hook = () => useTimetable(now)
+    runner.flush(hook); await tick()
+    assert.equal(runner.flush().timetable.id, 'timetable_weekday')
+    now = dayjs('2026-10-16T00:00')
+    return runner.renderOnce()
+  }
+
+  const promoted = await firstRenderAfterMidnight()
+  assert.equal(promoted.stale, false)
+  assert.equal(promoted.timetable.id, 'timetable_holiday')
+  assert.equal(promoted.tomorrowTimetable, null)
+
+  failTomorrow = true
+  const missing = await firstRenderAfterMidnight()
+  assert.equal(missing.stale, true)
 })
 
 // データ JSON の取得の共通部分（src/utils/fetchData.ts。2026-12-13 の監査 F036・F164・F009）
@@ -639,7 +705,7 @@ function appHarness(t) {
     './hooks/usePressable': { usePressable: () => ({ pressHandlers: {} }) },
     './components/StatusParts': components,
     './components/Toast': { Toast: marker('Toast'), useToast: () => ({ toast: {}, showToast: message => { state.toasts.push(message) } }) },
-    './components/DayBadge': { DayBadge: components.DayBadge, resolveDiagramType: () => 'weekday', diagramTypeLabel: type => `label:${type}` },
+    './components/DayBadge': { DayBadge: components.DayBadge, diagramTypeLabel: type => `label:${type}` },
     './components/MobilePwaGuide': { MobilePwaGuide: marker('MobilePwaGuide'), shouldShowMobilePwaGuide: () => false },
     ...Object.fromEntries(componentNames.map(name => [`./components/${name}`, { [name]: components[name] ?? marker(name) }])),
   }
@@ -870,6 +936,22 @@ test('_headers: データ JSON は保存させず、アセットとアイコン�
   assert.match(value('/data/*.json') ?? '', /no-store/)
   assert.match(value('/assets/*') ?? '', /max-age=31536000, immutable/)
   assert.match(value('/icons/*') ?? '', /max-age=86400/)
+})
+
+// CSP Report-Only の script-src は、index.html のインライン script を SHA-256 で許可している。
+// Git の中の index.html は LF（.gitattributes は eol=lf）。本番の配信も LF だった記録がある（MIGRATION.md、2026-11）。
+// そのため、ハッシュは LF に揃えて計算する。
+// index.html を直してハッシュを直し忘れると、本番の Report-Only がその script を違反として報告する。
+test('_headers: CSP Report-Only の script-src のハッシュが、index.html のインライン script と過不足なく一致する', () => {
+  const html = readFileSync(path.join(root, 'index.html'), 'utf8')
+  const inline = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)]
+    .map(m => `'sha256-${createHash('sha256').update(m[1].replace(/\r\n/g, '\n')).digest('base64')}'`)
+  assert.ok(inline.length > 0, 'index.html にインライン script がある')
+  const rules = parseHeadersFile(readFileSync(path.join(root, 'public/_headers'), 'utf8'))
+  const csp = rules.find(r => r.path === '/*')?.headers.find(h => /^content-security-policy-report-only:/i.test(h)) ?? ''
+  const scriptSrc = csp.split(';').map(part => part.trim()).find(part => part.startsWith('script-src ')) ?? ''
+  const allowed = scriptSrc.split(/\s+/).filter(token => token.startsWith("'sha256-"))
+  assert.deepEqual([...new Set(allowed)].sort(), [...new Set(inline)].sort())
 })
 
 // キャッシュ名と IndexedDB の名前・版は、ファイルをまたいで文字列だけで結ばれている。

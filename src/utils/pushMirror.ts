@@ -106,7 +106,8 @@ function writeNow(value: PushMirror | null): Promise<void> {
 }
 
 // openDb の完了順が逆転しても、古い保存が後から通知オフの削除を上書きしない。
-// 読取り専用の readPushMirror と、SW が使う別キーの表示台帳には影響しない。
+// SW が使う別キーの表示台帳には影響しない。ミラーの読取りは push-sw.js が自前で行う
+// （ビルドを通らない素の JS なので、このファイルを import できない）。
 let writeQueue: Promise<void> = Promise.resolve()
 
 function write(value: PushMirror | null): Promise<void> {
@@ -114,39 +115,6 @@ function write(value: PushMirror | null): Promise<void> {
   // 1 回の失敗で後続の保存・削除を止めない。
   writeQueue = queued.catch(() => {})
   return writeQueue
-}
-
-/** 予約ミラーを読む。無い・壊れている場合は null */
-export function readPushMirror(): Promise<PushMirror | null> {
-  return openDb().then(
-    db =>
-      new Promise<PushMirror | null>(resolve => {
-        if (!db || !db.objectStoreNames.contains(IDB_STORE)) {
-          db?.close()
-          resolve(null)
-          return
-        }
-        try {
-          const get = db.transaction(IDB_STORE, 'readonly').objectStore(IDB_STORE).get(IDB_KEY)
-          get.onsuccess = () => {
-            const value = get.result as Partial<PushMirror> | undefined
-            db.close()
-            if (!value || typeof value.dateKey !== 'string' || !Array.isArray(value.reminders)) {
-              resolve(null)
-              return
-            }
-            resolve(value as PushMirror)
-          }
-          get.onerror = () => {
-            db.close()
-            resolve(null)
-          }
-        } catch {
-          db.close()
-          resolve(null)
-        }
-      })
-  )
 }
 
 /** 予約ミラーを丸ごと置き換える。サーバの状態を写す用途なので差分更新はしない */

@@ -63,7 +63,7 @@ export interface NewsItem {
 
 export type FontSize = 'small' | 'medium' | 'large'
 export type Theme = 'light' | 'dark' | 'system'
-export type DefaultRoute = 'campus_to_station' | 'station_to_campus'
+export type DefaultRoute = RouteKey
 
 export interface AppSettings {
   defaultRoute: DefaultRoute

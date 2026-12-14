@@ -42,7 +42,9 @@ export const STREET_VIEW_SPOTS: Record<RouteKey, StreetViewSpot> = {
  * APIキー不要の Street View 埋め込み（output=svembed）。
  * spot があれば panoid でパノラマを固定し、無ければ座標（cbll）から最寄りを検索する。
  * panoid と cbll を同時に付けると意図しない別パノラマになるため併用しない。
- * 存在しない panoid を渡した場合は Google 側で座標最寄りにフォールバックすることを確認済み。
+ * 存在しない panoid を渡した場合に座標最寄りへフォールバックしたという記録は 2026-09-11 の
+ * 実ブラウザでの確認だけで、この URL は座標を含まないので、何が基準になるかは URL からは
+ * 読めない。その後は確かめ直していない（design-decisions.md の Street View の項）。
  * cbp は `13,heading,0,0,pitch` の並び（3番目と4番目は 0 固定）。
  */
 export function buildEmbedStreetViewUrl(coords: BusStopCoords, spot?: StreetViewSpot): string {

@@ -148,8 +148,8 @@ export function useTimetable(now: dayjs.Dayjs): UseTimetableResult {
   const [refetching, setRefetching] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  // 取得時刻。TimetableData の中ではなく独立して持つ。中に入れると翌日 prefetch の
-  // 昇格リデューサ（日付跨ぎで前日の時刻を出さないための中核）を書き換えることになるため。
+  // 取得時刻。TimetableData の中ではなく独立して持つ。TimetableData は「いつの分か」と
+  // 時刻表だけを持つ形に保ち、日付跨ぎの判定（前日の時刻を出さないための中核）に混ぜないため。
   // 初期値は localStorage から。オフラインで起動した直後にも前回セッションの値を出せる。
   const [fetchedAt, setFetchedAt] = useState<number | null>(readStoredFetchedAt)
 
@@ -229,24 +229,24 @@ export function useTimetable(now: dayjs.Dayjs): UseTimetableResult {
 
   // 日付が変わったときのみ通常フェッチ（SW NetworkFirst が機能する）
   useEffect(() => {
-    // 取得の前に、prefetch 済みの「翌日」が新しい今日と一致するなら昇格させる。
-    // オフラインで日付を跨いでも正しい時刻を出し続けられる。
-    setData(prev => {
-      if (!prev || prev.dateKey === dateKey) return prev
-      if (prev.tomorrowDateKey !== dateKey || !prev.tomorrowTimetable) return prev
-      return {
-        dateKey,
-        tomorrowDateKey: '',
-        timetable: prev.tomorrowTimetable,
-        tomorrowTimetable: null,
-      }
-    })
     void load(false)
   }, [dateKey, load])
 
   // 更新ボタン用: キャッシュバスター付きで強制再取得
   const refresh = useCallback(() => load(true), [load])
 
+  // 日付が変わり、prefetch 済みの「翌日」が新しい今日と一致するなら、それを今日分として返す。
+  // 保持しているデータは書き換えず、描画のたびにここで導く（取得の成功で data が今日の分に
+  // 置き換わるまで）。日付が変わった最初の描画から当てはまるので、stale のカードを挟まない。
+  // オフラインで日付を跨いでも正しい時刻を出し続けられる。一致しない日は stale にして時刻を隠す。
+  const promoted =
+    data !== null && data.dateKey !== dateKey && data.tomorrowDateKey === dateKey && data.tomorrowTimetable
+      ? data.tomorrowTimetable
+      : null
+
+  if (promoted) {
+    return { timetable: promoted, tomorrowTimetable: null, loading, refetching, error, stale: false, fetchedAt, refresh }
+  }
   return {
     timetable: data?.timetable ?? null,
     tomorrowTimetable: data?.tomorrowTimetable ?? null,
