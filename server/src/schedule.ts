@@ -34,6 +34,7 @@ export interface ReminderRow {
  * 選べるリード時間（サーバ側の検証に使う）。
  * 同じ一覧が、UI（src/hooks/useDepartureReminders.ts の LEAD_OPTIONS）と
  * 受信側の SW（public/push-sw.js の VALID_LEAD_MINUTES）にも別々に書いてある。変えるときは 3 か所を揃える。
+ * 一致は server/test/sharedLists.test.ts で確かめる（ルートの一覧 subscription.ts の VALID_ROUTES も同じ）。
  * 最大値は配信 Worker の Cron の SQL の下限にも使う（server/src/index.ts）。最大値を増やすときは、
  * 配信 Worker を Pages より先に（または同時に）deploy する
  */
@@ -157,7 +158,10 @@ export interface DueSelection {
  * ⚠️ この窓は server/src/index.ts の WHERE 句
  *    （`notify_at <= now AND now < notify_at + lead_minutes * 60000`）と対。
  *    SQL 側は「引く行を減らす」ための同じ窓で、ここが最終的な判断。片方だけ変えてはいけない。
- *    境界の一致は server/test/schedule.test.ts が固定している。
+ *    境界の一致は server/test/cronQuery.test.ts が、Worker の実際の SQL を実 SQLite で実行して
+ *    確かめる（server/test/schedule.test.ts は SQL の式を写して比べるだけ）。
+ *    窓の上端は functions/api/status.ts の overdue の集計（上端を過ぎた未送信の当日行）にも使う。
+ *    その境界も同じ cronQuery.test.ts が実 SQLite で確かめる。
  */
 export function selectDue(params: {
   reminders: ReminderRow[]

@@ -9,7 +9,8 @@
  *   - 下限が索引 idx_reminders_pending の範囲として使われる
  *
  * 同じ Miniflare の別の D1 で、schema.sql と migrations/ が同じ形の表・索引を作ることと、
- * Pages Functions の購読・予約の SQL（UPSERT・選び直し・解除）が実 SQLite で通ることも確かめる（同 F112）。
+ * Pages Functions の購読・予約の SQL（UPSERT・選び直し・解除）、/api/status の集計、Cron の毎時の掃除の DELETE が
+ * 実 SQLite で通ることも確かめる（同 F112）。
  *
  * SQL は Worker の run() が実際に prepare した文と bind の値を、モックの D1 で受け取ってから
  * 実 SQLite で実行する（文を写さない）。外部接続と秘密情報は使わない。
@@ -23,6 +24,7 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
 import worker, { type Env } from '../src/index'
 import { onRequestPost as subscribe, onRequestDelete as removeSubscription } from '../../functions/api/subscribe'
 import { onRequestGet as getReminders, onRequestPost as saveReminders } from '../../functions/api/reminders'
+import { onRequestGet as getStatus } from '../../functions/api/status'
 import { subscriptionId } from '../src/subscription.js'
 import { VALID_LEAD_MINUTES, notifyAtEpochMs, selectDue, toJst, type ReminderRow } from '../src/schedule.js'
 import { WORKER_TOML, readTomlString } from './support/wranglerToml.js'
@@ -114,7 +116,7 @@ beforeAll(async () => {
       modules: true,
       script: 'export default { fetch: () => new Response("unused", { status: 404 }) }',
       compatibilityDate: readTomlString(WORKER_TOML, 'compatibility_date'),
-      d1Databases: ['DB', 'MIGRATED', 'API'],
+      d1Databases: ['DB', 'MIGRATED', 'API', 'STATUS'],
       outboundService: noOutbound,
     }],
   } as Parameters<typeof convertV4MiniflareOptions>[0]))
@@ -316,5 +318,106 @@ describe('Pages Functions の購読・予約の SQL（実 SQLite。2026-12-13 �
     } finally {
       vi.restoreAllMocks()
     }
+  })
+})
+
+/**
+ * /api/status の集計と、Cron の毎時の掃除の DELETE。ここでは Worker と Pages Functions に実物の D1 を直接渡す
+ * （送信の窓の中の行を置かないので、Cron は SELECT のあとダイヤを取りに行かずに終わる）。
+ */
+describe('/api/status の集計と Cron の掃除の DELETE（実 SQLite。2026-12-13 の監査 F112）', () => {
+  const STATUS_TOKEN = 'status-token-for-cron-query-test-0123456789'
+  /** 17:00:00 ちょうど。発車 17:00 の行は、窓の上端にも overdue の境界にもちょうど当たる */
+  const NOW = Date.parse(`${TODAY}T17:00:00+09:00`)
+  /** 当日の行（どれも 17:00:00 の送信の窓の外） */
+  const TODAY_ROWS = [
+    // 窓を過ぎて未送信（16:59 発車）→ overdue
+    { id: 'overdue-16:59', departure: '16:59', lead: 10, sentAt: null },
+    // 発車時刻ちょうど → まだ overdue ではない（`<` の境界）
+    { id: 'edge-17:00', departure: '17:00', lead: 5, sentAt: null },
+    // 窓より前
+    { id: 'future-17:30', departure: '17:30', lead: 10, sentAt: null },
+    // 送信済み
+    { id: 'sent-16:50', departure: '16:50', lead: 10, sentAt: 1 },
+  ]
+  const OLD_ROWS = [
+    { id: 'old-unsent', dateKey: YESTERDAY, departure: '10:00', lead: 10, sentAt: null },
+    { id: 'old-sent', dateKey: '2026-10-14', departure: '23:59', lead: 5, sentAt: 1 },
+  ]
+  let status: typeof db
+
+  beforeAll(async () => {
+    status = await runtime!.getD1Database('STATUS')
+    for (const statement of sqlStatements(SCHEMA)) await status.prepare(statement).run()
+    await status.batch(['sub-a', 'sub-b'].map(id =>
+      status.prepare('INSERT INTO subscriptions (id, endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?)')
+        .bind(id, `${ENDPOINT}/${id}`, 'k', 'a', 0)))
+    const all = [...TODAY_ROWS.map(row => ({ ...row, dateKey: TODAY })), ...OLD_ROWS]
+    await status.batch(all.map(row => status.prepare(
+      `INSERT INTO reminders (id, subscription_id, date_key, route, departure, lead_minutes, notify_at, sent_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(row.id, 'sub-a', row.dateKey, ROUTE, row.departure, row.lead,
+      notifyAtEpochMs(row.dateKey, row.departure, row.lead), row.sentAt)))
+  })
+
+  async function readStatus(nowMs: number): Promise<Record<string, unknown>> {
+    vi.spyOn(Date, 'now').mockReturnValue(nowMs)
+    try {
+      const response = await getStatus({
+        request: new Request('https://app.example.test/api/status', { headers: { Authorization: `Bearer ${STATUS_TOKEN}` } }),
+        env: { DB: status, STATUS_TOKEN },
+      } as never)
+      expect(response.status).toBe(200)
+      return await response.json() as Record<string, unknown>
+    } finally {
+      vi.restoreAllMocks()
+    }
+  }
+
+  /** Cron の 1 回分。ダイヤの取得（外部への fetch）が起きたら失敗にする */
+  async function runCron(scheduledTime: number) {
+    vi.spyOn(Date, 'now').mockReturnValue(NOW)
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(noOutbound)
+    const logs = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const env = { DB: status, SENDER: {}, SITE_ORIGIN: 'https://app.example.test' } as unknown as Env
+      await worker.scheduled({ scheduledTime } as ScheduledController, env, {} as ExecutionContext)
+      expect(fetchSpy).not.toHaveBeenCalled()
+      return logs.mock.calls.map(args => String(args[0]))
+    } finally {
+      vi.restoreAllMocks()
+    }
+  }
+
+  const ids = async () =>
+    (await status.prepare('SELECT id FROM reminders ORDER BY id').all<{ id: string }>()).results.map(r => r.id)
+
+  it('当日・送信済み・前日以前・発車を過ぎた未送信の件数を数え、overdue は発車時刻ちょうどを含まない', async () => {
+    expect(await readStatus(NOW)).toMatchObject({
+      today: TODAY,
+      devices: 2,
+      remindersToday: 4,
+      sentToday: 1,
+      pendingToday: 3,
+      staleReminders: 2,
+      overdueReminders: 1,
+      mutationBudget: null,
+    })
+    // 1 ms 後には、発車 17:00 の行も overdue に入る
+    expect((await readStatus(NOW + 1)).overdueReminders).toBe(2)
+  })
+
+  it('掃除は毎時 00 分の回（予定時刻）だけで走り、前日以前の行だけを消す。そのあと stale は 0 になる', async () => {
+    const before = await ids()
+    expect(before).toHaveLength(TODAY_ROWS.length + OLD_ROWS.length)
+
+    // 予定時刻が 16:59 の回（実時刻は 17:00）は消さない
+    expect(await runCron(NOW - 60_000)).not.toContainEqual(expect.stringContaining('削除しました'))
+    expect(await ids()).toEqual(before)
+
+    expect(await runCron(NOW)).toContain(`過去のリマインドを ${OLD_ROWS.length} 件削除しました`)
+    expect(await ids()).toEqual(TODAY_ROWS.map(row => row.id).sort())
+
+    expect(await readStatus(NOW)).toMatchObject({ staleReminders: 0, remindersToday: 4, overdueReminders: 1, warning: expect.any(String) })
   })
 })

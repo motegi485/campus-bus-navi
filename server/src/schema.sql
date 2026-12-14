@@ -43,7 +43,10 @@ CREATE TABLE IF NOT EXISTS reminders (
 -- Cron は毎分「今日ぶんで未送信、かつ送信の窓
 -- （[notify_at, notify_at + lead_minutes × 60000)）の中にある行」を notify_at 順に引く。
 -- 全行スキャンを避けて D1 の行読み取り（無料枠 500 万行/日）を節約しつつ、
--- 1 実行あたりの上限に当たっても「最も早く送るべき行」から処理できる
+-- 1 実行あたりの上限に当たっても「最も早く送るべき行」から処理できる。
+-- 窓の上端は式なので索引では絞れない。そこで Cron の SQL は走査の下限
+-- `notify_at > 実時刻 − 最大リード分` も掛け、索引の走査を最大リード分の幅に絞る
+-- （上端の式から必ず成り立つ条件なので、引く行は変わらない。server/src/index.ts）
 CREATE INDEX IF NOT EXISTS idx_reminders_pending ON reminders (date_key, sent_at, notify_at);
 -- 端末の解除時に、その端末のリマインドをまとめて消すため
 CREATE INDEX IF NOT EXISTS idx_reminders_subscription ON reminders (subscription_id);

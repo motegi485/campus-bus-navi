@@ -12,7 +12,11 @@ import type { RouteKey } from '../../src/types/timetable'
 import { VALID_LEAD_MINUTES, parseHHmmToMinutes, type ReminderRow } from './schedule.js'
 import { isAllowedPushHost, isIpLiteral } from './pushProviders.js'
 
-const VALID_ROUTES: RouteKey[] = ['campus_to_station', 'station_to_campus']
+/**
+ * 受け付けるルート。同じ一覧が RouteKey 型・src/hooks/useSettings.ts・public/push-sw.js にもあり、
+ * 一致は server/test/sharedLists.test.ts で確かめる
+ */
+export const VALID_ROUTES: RouteKey[] = ['campus_to_station', 'station_to_campus']
 
 /** 端末の購読。設定画面のトグルをオンにしたときに送られる */
 export interface SubscribeRequest {
