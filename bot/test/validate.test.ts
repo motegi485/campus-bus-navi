@@ -11,7 +11,7 @@ function base(): Timetable {
   return JSON.parse(readFileSync(path.join(FIXTURES, 'expected/timetable_holiday.json'), 'utf-8')) as Timetable
 }
 
-const opts = { fileName: 'timetable_holiday.json', ocrVerified: true }
+const opts = { fileName: 'timetable_holiday.json' }
 
 describe('テスト5: validate（FR-8）', () => {
   it('正しい timetable は合格する', () => {
@@ -67,7 +67,7 @@ describe('テスト5: validate（FR-8）', () => {
   })
 
   it('id とファイル名の不一致を検出する', () => {
-    const result = validateTimetable(base(), { fileName: 'timetable_weekday.json', ocrVerified: true })
+    const result = validateTimetable(base(), { fileName: 'timetable_weekday.json' })
     expect(result.ok).toBe(false)
     expect(result.errors.join('\n')).toContain('一致しません')
   })
@@ -89,12 +89,6 @@ describe('テスト5: validate（FR-8）', () => {
     const t = base()
     t.routes.station_to_campus.schedule = []
     expect(validateTimetable(t, opts).ok).toBe(false)
-  })
-
-  it('2回読み照合が成立していなければ落とす', () => {
-    const result = validateTimetable(base(), { fileName: 'timetable_holiday.json', ocrVerified: false })
-    expect(result.ok).toBe(false)
-    expect(result.errors.join('\n')).toContain('2回読み照合')
   })
 
   // 自動適用（2026-08-16〜）では人間の事前レビューが無いため、便数の急変は

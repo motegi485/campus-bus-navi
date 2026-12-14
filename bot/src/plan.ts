@@ -336,7 +336,6 @@ export function buildPlan(input: PlanInput): PlanOutput {
       const validation = validateTimetable(output.timetable, {
         fileName: output.fileName,
         ...(prevCounts ? { prevCounts } : {}),
-        ocrVerified: true,
       })
       if (!validation.ok) {
         for (const error of validation.errors) {
@@ -393,7 +392,6 @@ export function buildPlan(input: PlanInput): PlanOutput {
       const validation = validateTimetable(timetable, {
         fileName,
         ...(prevCounts ? { prevCounts } : {}),
-        ocrVerified: true,
       })
       if (!validation.ok) {
         graceValidationFailed = true

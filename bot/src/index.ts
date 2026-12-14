@@ -233,6 +233,9 @@ async function main(): Promise<void> {
       }
       if (outcome.majority) ocrStats.majority += 1
       else ocrStats.matched += 1
+      // 2回読み照合（§8.5.4）の保証点。OcrClient.read が ok を返すのは 2 回の読みが一致したか、
+      // 3 回のうち 2 回が一致したときだけで、組み立てと検証へ回すのはここで入れた中間構造だけ。
+      // validateTimetable では照合を検査しない
       intermediates.set(decision.key, outcome.intermediate)
       log('ocr', `${decision.key}: 成功（${outcome.attempts}回読み${outcome.majority ? '・多数決採用' : '・一致'}）`)
     }

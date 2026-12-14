@@ -57,8 +57,6 @@ export interface ValidateOptions {
   fileName: string
   /** 既存ファイルの便数（±50% チェック用） */
   prevCounts?: { station: number; campus: number }
-  /** 2回読み照合が成立しているか（§8.5.4） */
-  ocrVerified: boolean
 }
 
 export function validateTimetable(timetable: Timetable, options: ValidateOptions): ValidateResult {
@@ -109,10 +107,6 @@ export function validateTimetable(timetable: Timetable, options: ValidateOptions
         errors.push(`${label}: 最終便以外（${entry.departure}）の note が空ではありません。`)
       }
     })
-  }
-
-  if (!options.ocrVerified) {
-    errors.push('2回読み照合が成立していません。')
   }
 
   /**
