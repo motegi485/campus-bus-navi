@@ -1,19 +1,18 @@
 /**
  * FR-2 の 7【v1.33】運休の注記を、buildPlan が全便運休の override と警告にするところ（監査の F201）。
- * 実物の年末年始の行（「1月3（日）」の「日」が抜けた文）と、規則で確定する行で、人の指定・イベントとの重なり・
- * 注記の消失・古い state を固定する。ネットワーク・書き込みには触れない。
+ * 実物の年末年始の行（「1月3（日）」の「日」が抜けた文。コードで読んで確定する）と、決まった形の行で、
+ * 人の指定・イベントとの重なり・注記の消失・古い state を固定する。ネットワーク・書き込みには触れない。
  */
 
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { CLOSURE_VIA_LABEL, closureLineKey, closureReadTargets, type ClosureReadResults } from '../src/closureNotes.js'
 import { extractLinks } from '../src/extractLinks.js'
 import { buildPlan, type PlanInput } from '../src/plan.js'
 import { buildReport } from '../src/report.js'
 import { eachDate } from '../src/time.js'
-import type { State, StateClosureRead } from '../src/types.js'
+import type { State } from '../src/types.js'
 
 const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures')
 const SNAPSHOT_1220 = readFileSync(path.join(FIXTURES, 'page_snapshot_20261220.html'), 'utf-8')
@@ -50,188 +49,57 @@ describe('実物の年末年始の行（2026-12-20 のページ）', () => {
     expect(extractLinks(SNAPSHOT_1220, undefined, '2026-12-20').closureCandidates).toEqual([{ line: NEW_YEAR }])
   })
 
-  // 規則では「1月3（日）」を読めないので要確認。人の指定で行の日がすべて埋まっていれば警告は出ない
-  it.each([
+  // [今日, 人の指定, Bot が全便運休にする日]。警告はどれも出ない
+  it.each<[string, boolean, string[]]>([
+    ['2026-12-20', false, NEW_YEAR_DAYS],
     ['2026-12-20', true, []],
-    ['2026-12-20', false, ['closure_note_unconfirmed']],
-    // 12/28 が過ぎて、規則で読める今日以降の日付が 0 個になった日も、緩く読んだ 1/3 で要確認を続ける
+    // 12/28 が過ぎても、残りの日を張り続ける
+    ['2026-12-29', false, eachDate('2026-12-29', '2027-01-03')],
     ['2026-12-29', true, []],
-    ['2026-12-29', false, ['closure_note_unconfirmed']],
+    ['2027-01-03', false, ['2027-01-03']],
+    ['2027-01-03', true, []],
     // 終わりの日が過ぎたら、張らず、警告も出さない
-    ['2027-01-04', true, []],
     ['2027-01-04', false, []],
-  ])('今日 %s・人の指定 %s → 警告 %j、Bot は運休を張らない', (today, human, expected) => {
+    ['2027-01-04', true, []],
+  ])('今日 %s・人の指定 %s', (today, human, closed) => {
     const planned = plan({ closureLines: [NEW_YEAR], today, liveOverrides: human ? { ...HUMAN_NEW_YEAR } : {} })
-    expect(closureWarnings(planned).map((w) => w.code)).toEqual(expected)
-    expect(planned.calendar.managed.closed).toEqual({})
-    expect(planned.calendar.changes.filter((c) => c.op !== 'skip')).toEqual([])
-    if (human) expect(planned.calendar.nextOverrides).toEqual(HUMAN_NEW_YEAR)
-    expect(planned.closureNotes.map((n) => n.status)).toEqual(today === '2027-01-04' ? [] : ['unconfirmed'])
-  })
-
-  it('要確認の警告に、読めた今日以降の日付と元の文を書く', () => {
-    const planned = plan({ closureLines: [NEW_YEAR], today: '2026-12-29' })
-    const [warning] = closureWarnings(planned)
-    expect(warning!.level).toBe('warn')
-    expect(warning!.message).toContain('読めた今日以降の日付: 2026-12-29, 2026-12-30, 2026-12-31, 2027-01-01, 2027-01-02, 2027-01-03')
-    expect(warning!.message).toContain(`「${NEW_YEAR}」`)
-  })
-
-  it('人の指定が一部の日だけなら、警告は止まらない', () => {
-    const planned = plan({ closureLines: [NEW_YEAR], today: '2026-12-20', liveOverrides: { '2026-12-28': 'timetable_closed' } })
-    expect(closureWarnings(planned).map((w) => w.code)).toEqual(['closure_note_unconfirmed'])
-  })
-
-  it('人の削除の記録（suppressed）も人が見た日として数える', () => {
-    const { '2027-01-01': _deleted, ...rest } = HUMAN_NEW_YEAR
-    const planned = plan({
-      closureLines: [NEW_YEAR],
-      today: '2026-12-20',
-      liveOverrides: rest,
-      state: { version: 1, suppressed_overrides: { '2027-01-01': 'timetable_holiday' } },
-    })
-    expect(closureWarnings(planned)).toEqual([])
-  })
-
-  it('Bot の管理キー（長期休暇など）は人が見た日として数えない', () => {
-    const managed = Object.fromEntries(NEW_YEAR_DAYS.map((date) => [date, 'timetable_vacation_winter_weekday']))
-    const planned = plan({
-      closureLines: [NEW_YEAR],
-      today: '2026-12-20',
-      liveOverrides: { ...managed },
-      state: { version: 1, managed_overrides: { special: {}, event: {}, vacation: managed, holiday: {} } },
-    })
-    expect(closureWarnings(planned).map((w) => w.code)).toEqual(['closure_note_unconfirmed'])
-  })
-})
-
-describe('実物の年末年始の行 × Gemini（控えあり・控えなし・API 失敗）× 人の指定', () => {
-  const key = closureLineKey(NEW_YEAR)
-  const READ = {
-    kind: 'all_day',
-    periods: [
-      {
-        start_year: 2026,
-        start_month: 12,
-        start_day: 28,
-        start_weekday: '月',
-        end_year: 2027,
-        end_month: 1,
-        end_day: 3,
-        end_weekday: '日',
-      },
-    ],
-  }
-  const record: StateClosureRead = { line: NEW_YEAR, ...READ, read_at: '2026-12-20T00:30:00+09:00' }
-  const cached: State = { version: 1, closure_reads: { [key]: record } }
-  const freshRead: ClosureReadResults = { fresh: new Map([[key, { record, majority: false }]]), failures: new Map() }
-  const apiFailed: ClosureReadResults = { fresh: new Map(), failures: new Map([[key, 'Gemini の呼び出しに失敗しました: 503']]) }
-
-  type Source = 'cached' | 'fresh' | 'none' | 'failed'
-  const input = (source: Source): Partial<PlanInput> => {
-    if (source === 'cached') return { state: cached }
-    if (source === 'fresh') return { closureReads: freshRead }
-    if (source === 'failed') return { closureReads: apiFailed }
-    return {}
-  }
-
-  // [今日, 読み取り, 人の指定, Bot が全便運休にする日, 運休の注記の警告]
-  it.each<[string, Source, boolean, string[], string[]]>([
-    ['2026-12-20', 'fresh', false, NEW_YEAR_DAYS, []],
-    ['2026-12-20', 'fresh', true, [], []],
-    ['2026-12-20', 'cached', false, NEW_YEAR_DAYS, []],
-    ['2026-12-20', 'cached', true, [], []],
-    ['2026-12-20', 'none', false, [], ['closure_note_unconfirmed']],
-    ['2026-12-20', 'none', true, [], []],
-    ['2026-12-20', 'failed', false, [], ['closure_note_unconfirmed']],
-    ['2026-12-20', 'failed', true, [], []],
-    // 12/29: 規則で読める今日以降の日付は 0 個。控えがあれば残りの日を張り続け、無ければ要確認
-    ['2026-12-29', 'cached', false, eachDate('2026-12-29', '2027-01-03'), []],
-    ['2026-12-29', 'cached', true, [], []],
-    ['2026-12-29', 'none', false, [], ['closure_note_unconfirmed']],
-    ['2026-12-29', 'none', true, [], []],
-    ['2026-12-29', 'failed', false, [], ['closure_note_unconfirmed']],
-    ['2026-12-29', 'failed', true, [], []],
-    // 1/4 以降は張らず、警告も出さない
-    ['2027-01-04', 'cached', false, [], []],
-    ['2027-01-04', 'cached', true, [], []],
-    ['2027-01-04', 'none', false, [], []],
-    ['2027-01-04', 'failed', true, [], []],
-  ])('今日 %s・読み取り %s・人の指定 %s', (today, source, human, closed, expected) => {
-    const planned = plan({
-      closureLines: [NEW_YEAR],
-      today,
-      liveOverrides: human ? { ...HUMAN_NEW_YEAR } : {},
-      ...input(source),
-    })
     expect(Object.keys(planned.calendar.managed.closed ?? {})).toEqual(closed)
     for (const date of closed) expect(planned.calendar.nextOverrides[date]).toBe('timetable_closed')
-    if (human) expect(planned.calendar.nextOverrides).toEqual(HUMAN_NEW_YEAR)
-    expect(closureWarnings(planned).map((w) => w.code)).toEqual(expected)
+    if (human) {
+      // 人の指定と同じ値なので、override の変更は 0 件
+      expect(planned.calendar.nextOverrides).toEqual(HUMAN_NEW_YEAR)
+      expect(planned.calendar.changes.filter((c) => c.op !== 'skip')).toEqual([])
+    }
+    expect(closureWarnings(planned)).toEqual([])
+    expect(planned.closureNotes.map((n) => n.status)).toEqual(today === '2027-01-04' ? [] : ['confirmed'])
   })
 
-  it('今回読めた答えを控えに残し、翌日はその控えで張る（同じ日の再実行でも state は変わらない）', () => {
-    const first = plan({ closureLines: [NEW_YEAR], today: '2026-12-20', closureReads: freshRead })
-    expect(first.nextState.closure_reads).toEqual({ [key]: record })
-    expect(first.closureNotes[0]!.via).toBe('gemini_match')
+  it('同じ日にもう一度実行しても何も変わらない（state に運休の日付を持たない）', () => {
+    const first = plan({ closureLines: [NEW_YEAR], today: '2026-12-20' })
     const next = plan({
       closureLines: [NEW_YEAR],
       today: '2026-12-21',
       state: first.nextState,
       liveOverrides: first.calendar.nextOverrides,
     })
-    expect(next.closureNotes[0]).toMatchObject({ via: 'gemini_cached', closedDates: NEW_YEAR_DAYS })
+    expect(next.closureNotes[0]).toMatchObject({ status: 'confirmed', closedDates: NEW_YEAR_DAYS })
     expect(next.calendar.changes).toEqual([])
-    expect(next.nextState.closure_reads).toEqual(first.nextState.closure_reads)
   })
 
-  it('API が失敗した回は控えを作らない（翌日に読み直す）', () => {
-    const planned = plan({ closureLines: [NEW_YEAR], today: '2026-12-20', closureReads: apiFailed })
-    expect(planned.nextState.closure_reads).toBeUndefined()
-    expect(closureWarnings(planned)[0]!.message).toContain('Gemini で読めませんでした（Gemini の呼び出しに失敗しました: 503）')
-  })
-
-  it('行がページから消えたら控えを捨て、張っていた今日以降の運休を外して closure_note_removed を出す', () => {
-    const first = plan({ closureLines: [NEW_YEAR], today: '2026-12-29', state: cached })
+  it('行がページから消えたら、張っていた今日以降の運休を外して closure_note_removed を出す', () => {
+    const first = plan({ closureLines: [NEW_YEAR], today: '2026-12-29' })
     const removed = plan({
       closureLines: [],
       today: '2026-12-30',
       state: first.nextState,
       liveOverrides: first.calendar.nextOverrides,
     })
-    expect(removed.nextState.closure_reads).toBeUndefined()
     expect(removed.calendar.nextOverrides).toEqual({})
     expect(closureWarnings(removed).map((w) => w.code)).toEqual(['closure_note_removed'])
   })
 
-  it('3 回とも一致しなかった控えは張らず、要確認にする（読み直さない）', () => {
-    const planned = plan({
-      closureLines: [NEW_YEAR],
-      today: '2026-12-20',
-      state: { version: 1, closure_reads: { [key]: { line: NEW_YEAR, kind: 'unstable', periods: [], read_at: 'x' } } },
-    })
-    expect(planned.calendar.managed.closed).toEqual({})
-    expect(closureWarnings(planned)[0]!.message).toContain('3 回読んでも結果が一致しませんでした')
-    expect(closureReadTargets([{ line: NEW_YEAR }], planned.nextState.closure_reads, '2026-12-21')).toEqual([])
-  })
-
-  // 見直しの指摘 7: 壊れた控えで実行が例外にならない
-  it('形の合わない控え（periods が null）は捨てて info を出し、要確認にする（例外にしない）', () => {
-    const planned = plan({
-      closureLines: [NEW_YEAR],
-      today: '2026-12-20',
-      state: {
-        version: 1,
-        closure_reads: { [key]: { line: NEW_YEAR, kind: 'all_day', periods: null, read_at: 'x' } as unknown as StateClosureRead },
-      },
-    })
-    expect(planned.nextState.closure_reads).toBeUndefined()
-    expect(planned.warnings.filter((w) => w.code === 'closure_read_discarded').map((w) => w.level)).toEqual(['info'])
-    expect(closureWarnings(planned).map((w) => w.code)).toEqual(['closure_note_unconfirmed'])
-  })
-
-  it('Gemini で張った日のメールの表に「読み方」を出す', () => {
-    const planned = plan({ closureLines: [NEW_YEAR], today: '2026-12-20', closureReads: freshRead })
+  it('メールの表に日付と元の文を出す', () => {
+    const planned = plan({ closureLines: [NEW_YEAR], today: '2026-12-20' })
     const report = buildReport({
       runAt: '2026-12-20T00:30:00+09:00',
       fallbackUsed: false,
@@ -241,17 +109,83 @@ describe('実物の年末年始の行 × Gemini（控えあり・控えなし・
       warnings: planned.warnings,
       ocrStats: { matched: 0, total: 0, majority: 0 },
       validationFailures: [],
-      closureNotes: planned.closureNotes.map((n) => ({
-        line: n.line,
-        ...(n.via ? { via: CLOSURE_VIA_LABEL[n.via] } : {}),
-        closedDates: n.closedDates,
-      })),
+      closureNotes: planned.closureNotes.map((n) => ({ line: n.line, closedDates: n.closedDates })),
     })
-    expect(report).toContain(`| ${NEW_YEAR_DAYS.join(', ')} | ${NEW_YEAR} | Gemini・一致 |`)
+    expect(report).toContain('| 日付 | 注記 |')
+    expect(report).toContain(`| ${NEW_YEAR_DAYS.join(', ')} | ${NEW_YEAR} |`)
+  })
+
+  // Gemini で読んでいた頃の控え（本番には出ていない）が state に残っていても、読めて、判定に使わない
+  it('古い形の state（closure_reads が残っている・壊れている）でも、同じ判定になる', () => {
+    const legacy = {
+      version: 1,
+      closure_reads: { x: { line: NEW_YEAR, kind: 'partial', periods: null, read_at: 'x' } },
+    } as unknown as State
+    const planned = plan({ closureLines: [NEW_YEAR], today: '2026-12-20', state: legacy })
+    const fresh = plan({ closureLines: [NEW_YEAR], today: '2026-12-20' })
+    expect(planned.closureNotes).toEqual(fresh.closureNotes)
+    expect(planned.calendar.nextOverrides).toEqual(fresh.calendar.nextOverrides)
+    expect(planned.warnings).toEqual(fresh.warnings)
   })
 })
 
-describe('規則で確定した行', () => {
+describe('要確認の行（曜日の無い崩れた字句）', () => {
+  const LOOSE = '※ 12/28～1/3は運休'
+  const DAYS = NEW_YEAR_DAYS
+
+  it.each([
+    ['2026-12-20', true, []],
+    ['2026-12-20', false, ['closure_note_unconfirmed']],
+    ['2026-12-29', true, []],
+    ['2026-12-29', false, ['closure_note_unconfirmed']],
+    ['2027-01-04', true, []],
+    ['2027-01-04', false, []],
+  ])('今日 %s・人の指定 %s → 警告 %j、Bot は運休を張らない', (today, human, expected) => {
+    const planned = plan({ closureLines: [LOOSE], today, liveOverrides: human ? { ...HUMAN_NEW_YEAR } : {} })
+    expect(closureWarnings(planned).map((w) => w.code)).toEqual(expected)
+    expect(planned.calendar.managed.closed).toEqual({})
+    expect(planned.calendar.changes.filter((c) => c.op !== 'skip')).toEqual([])
+    expect(planned.closureNotes.map((n) => n.status)).toEqual(today === '2027-01-04' ? [] : ['unconfirmed'])
+  })
+
+  it('要確認の警告に、理由・読めた今日以降の日付・元の文を書く', () => {
+    const planned = plan({ closureLines: [LOOSE], today: '2026-12-29' })
+    const [warning] = closureWarnings(planned)
+    expect(warning!.level).toBe('warn')
+    expect(warning!.message).toContain('曜日の書かれていない日付')
+    expect(warning!.message).toContain('読めた今日以降の日付: 2026-12-29, 2026-12-30, 2026-12-31, 2027-01-01, 2027-01-02, 2027-01-03')
+    expect(warning!.message).toContain(`「${LOOSE}」`)
+  })
+
+  it('人の指定が一部の日だけなら、警告は止まらない', () => {
+    const planned = plan({ closureLines: [LOOSE], today: '2026-12-20', liveOverrides: { '2026-12-28': 'timetable_closed' } })
+    expect(closureWarnings(planned).map((w) => w.code)).toEqual(['closure_note_unconfirmed'])
+  })
+
+  it('人の削除の記録（suppressed）も人が見た日として数える', () => {
+    const { '2027-01-01': _deleted, ...rest } = HUMAN_NEW_YEAR
+    const planned = plan({
+      closureLines: [LOOSE],
+      today: '2026-12-20',
+      liveOverrides: rest,
+      state: { version: 1, suppressed_overrides: { '2027-01-01': 'timetable_holiday' } },
+    })
+    expect(closureWarnings(planned)).toEqual([])
+  })
+
+  it('Bot の管理キー（長期休暇など）は人が見た日として数えない', () => {
+    const managed = Object.fromEntries(DAYS.map((date) => [date, 'timetable_vacation_winter_weekday']))
+    const planned = plan({
+      closureLines: [LOOSE],
+      today: '2026-12-20',
+      liveOverrides: { ...managed },
+      state: { version: 1, managed_overrides: { special: {}, event: {}, vacation: managed, holiday: {} } },
+    })
+    expect(closureWarnings(planned).map((w) => w.code)).toEqual(['closure_note_unconfirmed'])
+  })
+})
+
+describe('決まった形の行', () => {
   const TODAY = '2026-10-03'
   const LINE = '● 10月20日（火）～10月21日（水）は運休します'
 
@@ -261,7 +195,7 @@ describe('規則で確定した行', () => {
     expect(planned.nextState.managed_overrides?.closed).toEqual(planned.calendar.nextOverrides)
     expect(closureWarnings(planned)).toEqual([])
     expect(planned.closureNotes).toEqual([
-      expect.objectContaining({ status: 'confirmed', via: 'rule', closedDates: ['2026-10-20', '2026-10-21'], conflictDates: [] }),
+      expect.objectContaining({ status: 'confirmed', closedDates: ['2026-10-20', '2026-10-21'], conflictDates: [] }),
     ])
     const report = buildReport({
       runAt: `${TODAY}T00:30:00+09:00`,
@@ -272,10 +206,10 @@ describe('規則で確定した行', () => {
       warnings: planned.warnings,
       ocrStats: { matched: 0, total: 0, majority: 0 },
       validationFailures: [],
-      closureNotes: planned.closureNotes.map((n) => ({ line: n.line, via: '規則', closedDates: n.closedDates })),
+      closureNotes: planned.closureNotes.map((n) => ({ line: n.line, closedDates: n.closedDates })),
     })
     expect(report).toContain('### 全便運休にした日（運休の注記）')
-    expect(report).toContain('| 2026-10-20, 2026-10-21 | ● 10月20日（火）～10月21日（水）は運休します | 規則 |')
+    expect(report).toContain('| 2026-10-20, 2026-10-21 | ● 10月20日（火）～10月21日（水）は運休します |')
     expect(report).toContain('全便運休にした日（運休の注記）が、掲載ページの注記と合っているか')
   })
 

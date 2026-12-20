@@ -515,12 +515,12 @@ describe('全便運休にした日（運休の注記。FR-2 の 7【v1.33】）'
   it('Bot が全便運休にした日がある注記だけを表にし、掲載ページ由来の文を escape する', () => {
     const body = report({
       closureNotes: [
-        { line: '※ 10月20日（火）は運休 | <img src=x> [a](https://evil.example)', via: '規則', closedDates: ['2026-10-20'] },
-        { line: '手動の指定で埋まった注記', via: '規則', closedDates: [] },
+        { line: '※ 10月20日（火）は運休 | <img src=x> [a](https://evil.example)', closedDates: ['2026-10-20'] },
+        { line: '手動の指定で埋まった注記', closedDates: [] },
       ],
     })
     expect(body).toContain('### 全便運休にした日（運休の注記）')
-    expect(body).toContain('| 2026-10-20 | ※ 10月20日（火）は運休 \\| &lt;img src=x&gt; \\[a\\](https://evil.example) | 規則 |')
+    expect(body).toContain('| 2026-10-20 | ※ 10月20日（火）は運休 \\| &lt;img src=x&gt; \\[a\\](https://evil.example) |')
     expect(body).not.toContain('<img')
     expect(body).not.toContain('手動の指定で埋まった注記')
     expect(body).toContain('全便運休にした日（運休の注記）が、掲載ページの注記と合っているか')

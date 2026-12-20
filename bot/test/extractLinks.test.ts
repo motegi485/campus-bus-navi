@@ -382,7 +382,7 @@ describe('追加: 運休の注記の候補（closureCandidates）', () => {
     const { closureCandidates } = extractLinks(readFixture('page_snapshot_20260801.html'), undefined, TODAY)
     expect(closureCandidates).toEqual([{ line: '→ 2026年 8月13日（木）～ 8月15日（土） 運休' }])
     expect(judgeClosureLines(closureCandidates, TODAY)).toEqual([
-      expect.objectContaining({ status: 'confirmed', dates: ['2026-08-13', '2026-08-14', '2026-08-15'], via: 'rule' }),
+      expect.objectContaining({ status: 'confirmed', dates: ['2026-08-13', '2026-08-14', '2026-08-15'] }),
     ])
   })
 

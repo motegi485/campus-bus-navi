@@ -39,8 +39,6 @@ export interface ReportInput {
 /** plan.ts の ClosureNoteResult のうち、レポートに使う部分 */
 export interface ClosureNoteSummary {
   line: string
-  /** 通知メールの「読み方」（closureNotes.ts の CLOSURE_VIA_LABEL） */
-  via?: string
   closedDates: string[]
 }
 
@@ -269,10 +267,10 @@ export function closureSection(notes: ClosureNoteSummary[]): string[] {
       '（revert だけでは翌日の実行でまた運休になります。削除すると、その日は祝日や長期休暇の日でも曜日の既定のダイヤになります）。',
   )
   lines.push('')
-  lines.push('| 日付 | 注記 | 読み方 |')
-  lines.push('|---|---|---|')
+  lines.push('| 日付 | 注記 |')
+  lines.push('|---|---|')
   for (const note of notes) {
-    lines.push(`| ${cell(note.closedDates.join(', '))} | ${cell(note.line)} | ${cell(note.via ?? '-')} |`)
+    lines.push(`| ${cell(note.closedDates.join(', '))} | ${cell(note.line)} |`)
   }
   lines.push('')
   return lines

@@ -20,7 +20,7 @@ import { fetchPage } from './fetchPage.js'
 import { extractLinks, classifyLinks } from './extractLinks.js'
 import { fetchHolidays } from './holidays.js'
 import { detectChanges, sortOcrTargets } from './detectChanges.js'
-import { OcrClient, ocrClientDecision, ocrSkipReason } from './ocr.js'
+import { OcrClient, ocrSkipReason } from './ocr.js'
 import { buildPlan } from './plan.js'
 import {
   academicReadResult,
@@ -32,7 +32,6 @@ import {
   type AcademicResult,
 } from './academicCalendar.js'
 import { botOwnedEventIds, isManualEventDate, isPastCleanupOnly } from './calendar.js'
-import { CLOSURE_VIA_LABEL, closureReadTargets, readClosureLines } from './closureNotes.js'
 import { buildAppliedFooter, buildReport, buildStepSummary, formatWarning, linkDates, oneLine } from './report.js'
 import {
   readState,
@@ -190,31 +189,33 @@ async function main(): Promise<void> {
   const ocrStats = { matched: 0, total: 0, majority: 0 }
   let ocrClient: OcrClient | null = null
 
-  // Gemini に回す形の運休の注記の行（控えの無いもの）も、同じクライアントで読む（FR-2 の 7【v1.33】）
-  const closureTargets = closureReadTargets(extracted.closureCandidates, state.closure_reads, today)
-
-  // 学年暦の PDF・運休の注記も同じクライアント（同じ呼び出し上限）で読む。
-  // AC-5（鍵が無く読み取り対象があれば失敗）は画像・PDF だけで判定する（ocr.ts の ocrClientDecision）
-  const clientDecision = ocrClientDecision({
-    fileTargets: ocrTargets.length + academicReadTargets.length,
-    closureTargets: closureTargets.length,
-    hasKey: apiKey !== undefined && apiKey !== '',
-    dryRun: isDryRun,
-    skipOcr,
-  })
-  if (clientDecision.action === 'fail') throw new Error(clientDecision.message)
-  if (clientDecision.action === 'skip') {
-    warnings.push({ level: 'info', code: 'ocr_skipped', message: clientDecision.message })
-    log('ocr', clientDecision.message)
-  }
-  if (clientDecision.action === 'create' && apiKey) {
-    // 締切はプロセス開始基準。ジョブが強制終了される前に、読めなかった分を取り込まずに警告へ落とす。
-    // 同じ日に既に使った回数を渡し、本番の再実行が無料枠の RPD を超えないようにする。
-    // 持ち越せるのは main に入った state.json の分だけ（ドライラン・開発ツール・state が main に
-    // 入らなかった実行の分は数えない。最後の歯止めは Gemini 側の RPD の 429。ocr.ts の dailyQuotaHit）
-    const usedToday = state.ocr_usage?.date === today ? state.ocr_usage.calls : 0
-    if (usedToday > 0) log('ocr', `本日は既に ${usedToday} 回呼び出しています（日次上限 ${CONFIG.geminiMaxCallsPerDay}）`)
-    ocrClient = new OcrClient(apiKey, undefined, startedAt + CONFIG.runDeadlineMs, usedToday)
+  // 学年暦の PDF も同じクライアント（同じ呼び出し上限）で読む
+  const ocrTargetCount = ocrTargets.length + academicReadTargets.length
+  if (ocrTargetCount > 0) {
+    if (!apiKey) {
+      if (isDryRun || skipOcr) {
+        const cause = skipOcr ? 'SKIP_OCR=1 が指定された' : 'GEMINI_API_KEY が未設定の'
+        warnings.push({
+          level: 'info',
+          code: 'ocr_skipped',
+          message: `${cause}ため OCR をスキップしました（対象 ${ocrTargetCount} 件）。`,
+        })
+        log('ocr', `${cause}ため OCR をスキップします（対象 ${ocrTargetCount} 件）`)
+      } else {
+        // AC-5: 鍵が無く OCR 対象がある場合は明確に失敗させる（不正なファイルは書かない）
+        throw new Error(
+          `OCR 対象が ${ocrTargetCount} 件ありますが GEMINI_API_KEY が設定されていません。ファイルは一切変更していません。`,
+        )
+      }
+    } else {
+      // 締切はプロセス開始基準。ジョブが強制終了される前に、読めなかった分を取り込まずに警告へ落とす。
+      // 同じ日に既に使った回数を渡し、本番の再実行が無料枠の RPD を超えないようにする。
+      // 持ち越せるのは main に入った state.json の分だけ（ドライラン・開発ツール・state が main に
+      // 入らなかった実行の分は数えない。最後の歯止めは Gemini 側の RPD の 429。ocr.ts の dailyQuotaHit）
+      const usedToday = state.ocr_usage?.date === today ? state.ocr_usage.calls : 0
+      if (usedToday > 0) log('ocr', `本日は既に ${usedToday} 回呼び出しています（日次上限 ${CONFIG.geminiMaxCallsPerDay}）`)
+      ocrClient = new OcrClient(apiKey, undefined, startedAt + CONFIG.runDeadlineMs, usedToday)
+    }
   }
 
   if (ocrClient) {
@@ -245,15 +246,6 @@ async function main(): Promise<void> {
       log('ocr', `${decision.key}: 成功（${outcome.attempts}回読み${outcome.majority ? '・多数決採用' : '・一致'}）`)
     }
   }
-
-  // ---- 7''. 運休の注記の読み取り（FR-2 の 7【v1.33】）。event の後・学年暦の前に読む ----
-  // 呼び出しがどう失敗しても実行は止めず、その行は要確認になる（翌日に読み直す）
-  const closureReads = await readClosureLines(closureTargets, ocrClient, {
-    noReaderReason: skipOcr ? 'SKIP_OCR=1 のため読み取りませんでした' : 'GEMINI_API_KEY が無いため読み取りませんでした',
-    skipReason: () => (ocrClient ? ocrSkipReason(ocrClient) : null),
-    runAt,
-    log: (message) => log('closureNotes', message),
-  })
 
   // ---- 7'. 学年暦の読み取り（FR-13）。event の後に読む（event のほうが適用日が近いため） ----
   const academicResults: AcademicResult[] = []
@@ -327,7 +319,6 @@ async function main(): Promise<void> {
     extractionHealthy: classified.length > 0,
     academic: { results: academicResults, pageHealthy: academicPageHealthy },
     closureCandidates: extracted.closureCandidates,
-    closureReads,
   })
   warnings.push(...planned.warnings)
   if (holidaysResult.source) planned.nextState.holidays_source = holidaysResult.source
@@ -378,7 +369,6 @@ async function main(): Promise<void> {
     closureNotes: planned.closureNotes.map((n) => ({
       line: n.line,
       status: n.status,
-      ...(n.via ? { via: n.via } : {}),
       ...(n.reason ? { reason: n.reason } : {}),
       dates: n.dates,
       closedDates: n.closedDates,
@@ -454,11 +444,7 @@ async function main(): Promise<void> {
     failedEvents: planned.failedEvents,
     failedVacations: planned.failedVacations,
     academicReports: planned.academicReports,
-    closureNotes: planned.closureNotes.map((n) => ({
-      line: n.line,
-      ...(n.via ? { via: CLOSURE_VIA_LABEL[n.via] } : {}),
-      closedDates: n.closedDates,
-    })),
+    closureNotes: planned.closureNotes.map((n) => ({ line: n.line, closedDates: n.closedDates })),
   })
   writeTextFile(CONFIG.reportPath, body)
   // 反映済みの知らせと取り消し手順は別のファイルに書く。この時点では push の結果が

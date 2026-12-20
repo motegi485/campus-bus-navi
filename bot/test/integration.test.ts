@@ -104,7 +104,6 @@ describe('統合: 2026-08-01 のお盆の運休の注記（FR-2 の 7【v1.33】
       expect.objectContaining({
         line: '→ 2026年 8月13日（木）～ 8月15日（土） 運休',
         status: 'confirmed',
-        via: 'rule',
         closedDates: ['2026-08-13', '2026-08-14', '2026-08-15'],
       }),
     ])

@@ -1,13 +1,14 @@
 /**
  * FR-2 の 7【v1.33】運休の注記の許可の形（2026-12-21 ユーザー決定: 許可する形にぴったり合う行だけを自動にし、
- * それ以外はすべて要確認にする）。規則で自動にする形・Gemini に回す形・それ以外（要確認）の境目と、
- * 前後の行との関係で要確認にすることを固定する（監査の F201）。これまでの見直しで見つかった、誤って全便運休が
- * 張られた文の形はすべて「自動にならない」側に入れてある。
+ * それ以外はすべて要確認にする。行はコードだけで読み、Gemini は使わない）。決まった字句の形・崩れた字句の形
+ * （どの日付にも曜日が要る）・それ以外（要確認）の境目と、前後の行との関係で要確認にすることを固定する（監査の F201）。
+ * これまでの見直しで見つかった、誤って全便運休が張られた文の形はすべて「自動にならない」側に入れてある。
  */
 
 import { describe, expect, it } from 'vitest'
 import { coverDatesOf, judgeByRule, judgeClosureLines } from '../src/closureNotes.js'
-import { eachDate } from '../src/time.js'
+import { CONFIG } from '../src/config.js'
+import { daysInclusive, eachDate } from '../src/time.js'
 import type { ClosureContext } from '../src/types.js'
 
 const TODAY_OCT = '2026-10-03'
@@ -60,24 +61,134 @@ describe('年の書かれていない年またぎの注記が 1/1 に外れな�
   })
 })
 
-describe('Gemini に回す形（見出しと述語は許可の形で、日付だけが崩れた行）', () => {
+describe('日付の字句が崩れた形（どの日付にも曜日があり、実際の曜日と一致すれば自動）', () => {
   it.each([
-    ['実物の年末年始（「1月3（日）」の「日」の抜け）', NEW_YEAR],
-    ['から…まで', '12月28日（月）から1月3日（日）まで運休します'],
-    ['より…迄', '12月28日（月）より1月3日（日）迄運休'],
-    ['から だけ', '12月28日（月）から1月3日（日）は運休'],
-    ['全角ダッシュ', '12月28日（月）－1月3日（日）は運休'],
-    ['長音', '12月28日（月）ー1月3日（日）は運休'],
-    ['異体の波ダッシュ（∼）', '12月28日（月）∼1月3日（日）は運休'],
-    ['乃至', '12月28日（月）乃至1月3日（日）は運休'],
-    ['スラッシュ', '12/28（月）～1/3（日）は運休'],
-    ['（月・祝）', '2027年1月11日（月・祝）は運休となります'],
+    ['実物の年末年始（「1月3（日）」の「日」の抜け）', NEW_YEAR, TODAY_DEC, NEW_YEAR_DAYS],
+    ['から…まで', '12月28日（月）から1月3日（日）まで運休します', TODAY_DEC, NEW_YEAR_DAYS],
+    ['より…迄', '12月28日（月）より1月3日（日）迄運休', TODAY_DEC, NEW_YEAR_DAYS],
+    ['から…迄', '12月28日（月）から1月3日（日）迄運休', TODAY_DEC, NEW_YEAR_DAYS],
+    ['から だけ', '12月28日（月）から1月3日（日）は運休', TODAY_DEC, NEW_YEAR_DAYS],
+    ['全角ダッシュ', '12月28日（月）－1月3日（日）は運休', TODAY_DEC, NEW_YEAR_DAYS],
+    ['ダッシュ', '12月28日（月）―1月3日（日）は運休', TODAY_DEC, NEW_YEAR_DAYS],
+    ['ハイフン', '12月28日（月）-1月3日（日）は運休', TODAY_DEC, NEW_YEAR_DAYS],
+    ['長音', '12月28日（月）ー1月3日（日）は運休', TODAY_DEC, NEW_YEAR_DAYS],
+    ['em ダッシュ', '12月28日（月）—1月3日（日）は運休', TODAY_DEC, NEW_YEAR_DAYS],
+    ['異体の波ダッシュ（∼）', '12月28日（月）∼1月3日（日）は運休', TODAY_DEC, NEW_YEAR_DAYS],
+    ['乃至', '12月28日（月）乃至1月3日（日）は運休', TODAY_DEC, NEW_YEAR_DAYS],
+    ['スラッシュ', '12/28（月）～1/3（日）は運休します', TODAY_DEC, NEW_YEAR_DAYS],
+    ['年つきのスラッシュ', '2026/12/28（月）～2027/1/3（日）は運休', TODAY_DEC, NEW_YEAR_DAYS],
+    ['年なし・曜日ありの年またぎ（「日」の抜け）', '※ 12月28日（月）～1月3（日）は運休します。', TODAY_DEC, NEW_YEAR_DAYS],
+    ['（月・祝）', '2027年1月11日（月・祝）は運休となります', TODAY_DEC, ['2027-01-11']],
+    ['1 日だけ・「日」の抜け', '※ 1月10（日）は運休', TODAY_DEC, ['2027-01-10']],
+    ['終わりの月を省き「日」の抜け', '8月13日（木）～15（土）は運休いたします。', '2026-08-01', eachDate('2026-08-13', '2026-08-15')],
+    ['月を繰り返して「日」の抜け', '※お盆 8月13日（木）～8月15（土）は運休', '2026-08-01', eachDate('2026-08-13', '2026-08-15')],
+    ['半角の括弧と全角の数字', '１２/２８(月)～１/３(日)は運休', TODAY_DEC, NEW_YEAR_DAYS],
+  ])('%s', (_name, line, today, dates) => {
+    expect(judgeByRule(line, today)).toEqual(confirmed(dates))
+  })
+
+  it.each([
+    ['曜日の無いスラッシュ', '12/28～1/3は運休'],
+    ['曜日の無い「日」の抜け（年あり）', '2026年12月28～2027年1月3は運休'],
+    ['終わりの日だけ曜日が無い（から…まで・年あり）', '2026年12月28日（月）から2027年1月3日まで運休'],
+    ['始まりの日だけ曜日が無い（ダッシュ・年あり）', '2026年12月28日－2027年1月3日（日）は運休'],
+    ['曜日の括弧が欠けた日付がある', '12月28日～1月3（日）は運休'],
+    ['（月・祝）の日付と、曜日の無い年つきの日付', '2027年1月11日（月・祝）～2027年1月12日は運休'],
+  ])('崩れた字句で曜日の無い日付がある: %s', (_name, line) => {
+    const result = judgeByRule(line, TODAY_DEC)
+    expect(result).toMatchObject({ kind: 'unconfirmed', reason: expect.stringContaining('曜日の書かれていない日付') })
+  })
+
+  it.each([
+    ['曜日の食い違い（始まり）', '12/28（火）～1/3（日）は運休'],
+    ['曜日の食い違い（終わり）', '※年末年始 2026年12月28日（月）～2027年1月3（月）は運休します。'],
+    ['掲示の曜日は正しい年の別の日', '※ 2027年1月3（月）は運休します'],
   ])('%s', (_name, line) => {
-    expect(judgeByRule(line, TODAY_DEC)).toEqual({ kind: 'readable' })
+    expect(judgeByRule(line, TODAY_DEC)).toMatchObject({ kind: 'unconfirmed', reason: expect.stringContaining('曜日が合わない') })
+  })
+
+  it.each([
+    ['始まりと終わりの向きが逆', '※ 2027年1月3（日）～2026年12月28日（月）は運休します', '始まりが終わりより後'],
+    ['実在しない日付', '※ 2027年2月30（火）は運休します', '実在しない日付'],
+    ['15 日間', '※年末年始 2026年12月20日（日）～2027年1月3（日）は運休します。', '15 日'],
+    ['今日から 183 日より先', '※ 2027年8月13（金）は運休します', '183 日より先'],
+    ['範囲の記号があるのに同じ日', '2026/12/28（月）～2026/12/28（月）は運休', '始まりと終わりが同じ日'],
+    ['時刻のような数字（7/40）', '7/40（月）は運休', '実在しない日付'],
+  ])('%s', (_name, line, reason) => {
+    expect(judgeByRule(line, TODAY_DEC)).toMatchObject({ kind: 'unconfirmed', reason: expect.stringContaining(reason) })
+  })
+
+  it.each([
+    // 月の無い字句・範囲の記号が 2 つ・日付が 3 つ以上・終わりの無い範囲
+    '28（月）～3（日）は運休',
+    '12/28（月）～1/3（日）まで運休',
+    '12月28日（月）乃至1月3日（日）まで運休',
+    '12/28（月）～12/30（水）～1/2（土）は運休',
+    '12/28（月）、1/3（日）は運休',
+    '12/28（月）から運休',
+    '12月28日（月）から当面の間運休',
+    // 全角のスラッシュ・日付の後ろの別の文字・ISO の日付
+    '12／28（月）～1／3（日）は運休',
+    '2026-12-28（月）は運休',
+    '12/28（月）頃は運休',
+    // 運休でない日が同じ行にある
+    '12月26日（土）は授業日、12月28日（月）～1月3日（日）は運休',
+    '※年末年始 12月28日（月）～1月3（日）は運休します。1月4日（月）より平常どおり',
+    '※年末年始 2026年12月28日（月）～2027年1月3（日）は運休 1月4日（月）は授業日',
+    // 条件などの語
+    '※ 1月10（日）は雨天時は運休',
+    '※ 1月10（日）は状況により運休することがあります',
+    '※年末年始 2026年12月28日（月）～2027年1月3（日）は荒天時は運休します。',
+    '※雨天時 2026年12月28日（月）～2027年1月3（日）は運休します。',
+  ])('形に合わない: %s', (line) => {
+    expect(judgeByRule(line, TODAY_DEC)).toMatchObject({ kind: 'unconfirmed', reason: expect.stringContaining('決まった書き方') })
+  })
+
+  it('月も「日」も無い終わりの日（「8月13日（木）～15（土）」）は、期間の途中で過去と見なさない', () => {
+    const line = '8月13日（木）～15（土）は運休'
+    const days = eachDate('2026-08-13', '2026-08-15')
+    expect(judgeByRule(line, '2026-08-14')).toEqual(confirmed(days))
+    expect(judgeByRule(line, '2026-08-15')).toEqual(confirmed(days))
+    expect(judgeByRule(line, '2026-08-16')).toEqual({ kind: 'past' })
+  })
+
+  it('終わりの月を省いた日が始まりより前（「12/28（月）～3（日）」）は、翌年の 12/3 と読んで要確認（1/3 と読まない）', () => {
+    const result = judgeByRule('12/28（月）～3（日）は運休', TODAY_DEC)
+    expect(result.kind).toBe('unconfirmed')
   })
 })
 
-describe('自動にならない（要確認。規則でも Gemini でも張らない）', () => {
+describe('年なし・曜日ありの行を、今日を 1 年じゅう動かしても誤った年で確定しない（曜日の一致が歯止め）', () => {
+  // [行, 正しい日付の範囲]。どの今日でも、確定するならこの日付だけ
+  it.each<[string, string[]]>([
+    ['12月28日（月）～1月3日（日）は運休', NEW_YEAR_DAYS],
+    ['12/28（月）～1/3（日）は運休', NEW_YEAR_DAYS],
+    ['※ 12月28日（月）～1月3（日）は運休します。', NEW_YEAR_DAYS],
+    ['10月20日（火）は運休', ['2026-10-20']],
+    ['1/3（日）は運休', ['2027-01-03']],
+    ['8月13日（木）～15（土）は運休', eachDate('2026-08-13', '2026-08-15')],
+    ['2月28日（日）～3月1日（月）は運休', ['2027-02-28', '2027-03-01']],
+  ])('%s', (line, truth) => {
+    const confirmedOn: string[] = []
+    // eachDate は長い期間を拒むので、1 年ずつつなぐ
+    const sweep = ['2025', '2026', '2027', '2028'].flatMap((y) => eachDate(`${y}-01-01`, `${y}-12-31`))
+    for (const today of sweep) {
+      const result = judgeByRule(line, today)
+      if (result.kind !== 'confirmed') continue
+      expect(result.dates, `${today}`).toEqual(truth)
+      confirmedOn.push(today)
+    }
+    // 確定する日は途切れずに続き、終わりの日で止まる（年またぎの 1/1〜1/3 も途切れない）。
+    // 始まりは「始まりの日の約 183 日前」（年の下限 今日 − 183 日と、先の上限 183 日のうち狭いほう）
+    expect(confirmedOn.length).toBeGreaterThan(0)
+    expect(confirmedOn).toEqual(eachDate(confirmedOn[0]!, truth[truth.length - 1]!))
+    const lead = daysInclusive(confirmedOn[0]!, truth[0]!) - 1
+    expect(lead).toBeGreaterThanOrEqual(CONFIG.eventMaxDaysAhead - 2)
+    expect(lead).toBeLessThanOrEqual(CONFIG.eventMaxDaysAhead)
+  })
+})
+
+describe('自動にならない（要確認）', () => {
   const expectUnconfirmed = (line: string, today = TODAY_DEC) => {
     const result = judgeByRule(line, today)
     expect(result.kind).toBe('unconfirmed')
@@ -151,7 +262,7 @@ describe('自動にならない（要確認。規則でも Gemini でも張ら�
     '12月28日（月・中止）は運休',
     '12月28日（月・火）は運休',
     '12月28日（月?）は運休',
-    // Gemini に回す形で、曜日の括弧が欠けた日付がある（答えを曜日で裏付けられない）
+    // 崩れた字句で、曜日の括弧が欠けた日付がある（年を曜日で裏付けられない）
     '12月28日～1月3（日）は運休',
   ])('%s', (line) => {
     expectUnconfirmed(line)
@@ -182,7 +293,7 @@ describe('過ぎた注記（何もしない）', () => {
   })
 
   it('実物の年末年始は、終わりの日（「日」の抜けた 1月3）が過ぎるまで past にならない', () => {
-    expect(judgeByRule(NEW_YEAR, '2027-01-03')).toEqual({ kind: 'readable' })
+    expect(judgeByRule(NEW_YEAR, '2027-01-03')).toEqual(confirmed(NEW_YEAR_DAYS))
     expect(judgeByRule(NEW_YEAR, '2027-01-04')).toEqual({ kind: 'past' })
     expect(judgeClosureLines(candidates(NEW_YEAR, OBON), '2027-01-04')).toEqual([])
   })
@@ -218,15 +329,21 @@ describe('前後の行との関係（形が合っても要確認）', () => {
     ])
   })
 
+  it('崩れた字句の形（実物の年末年始）でも、前後の行との関係があれば要確認', () => {
+    expect(judgeClosureLines([{ line: NEW_YEAR, context: 'precedingNote' }], TODAY_DEC)).toEqual([
+      expect.objectContaining({ status: 'unconfirmed', dates: [], reason: expect.stringContaining('直前の行') }),
+    ])
+  })
+
   it('過ぎた注記は、前後の行との関係があっても黙る', () => {
     expect(judgeClosureLines([{ line: LINE, context: 'struck' }], '2026-12-29')).toEqual([])
   })
 })
 
 describe('judgeClosureLines', () => {
-  it('規則で確定した行は via=rule、要確認の行は理由つき（行の文はページの文のまま）', () => {
+  it('確定した行は日付つき、要確認の行は理由つき（行の文はページの文のまま）', () => {
     expect(judgeClosureLines(candidates('● 10月20日（火）は運休します', '10月20日は運休'), TODAY_OCT)).toEqual([
-      { line: '● 10月20日（火）は運休します', status: 'confirmed', dates: ['2026-10-20'], via: 'rule', coverDates: ['2026-10-20'] },
+      { line: '● 10月20日（火）は運休します', status: 'confirmed', dates: ['2026-10-20'], coverDates: ['2026-10-20'] },
       {
         line: '10月20日は運休',
         status: 'unconfirmed',
