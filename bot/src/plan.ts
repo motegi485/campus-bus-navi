@@ -32,6 +32,7 @@ import { validateTimetable } from './validate.js'
 import type {
   AcademicDay,
   ClassifiedLink,
+  ClosureCandidate,
   FilePlan,
   Holiday,
   Intermediate,
@@ -80,10 +81,10 @@ export interface PlanInput {
    */
   academic?: { results: AcademicResult[]; pageHealthy: boolean }
   /**
-   * 運休の注記の候補の行（FR-2 の 7【v1.33】。extractLinks の closureLines）。
+   * 運休の注記の候補（FR-2 の 7【v1.33】。extractLinks の closureCandidates）。
    * 省略すると運休の注記を読まない（前回張った全便運休は外れ、closure_note_removed が出る）
    */
-  closureLines?: string[]
+  closureCandidates?: ClosureCandidate[]
   /**
    * この実行で運休の注記を Gemini で読んだ結果（closureNotes.ts の readClosureLines）。
    * 控え（state.closure_reads）に無い行で、これにも無い行は要確認になる
@@ -604,7 +605,7 @@ export function buildPlan(input: PlanInput): PlanOutput {
       message: `運休の注記の控え（state.closure_reads）に形の合わないものが ${droppedReads.length} 件あったため、使わずに捨てました（Gemini で読み直します）。`,
     })
   }
-  const closureNotes: ClosureNoteResult[] = judgeClosureLines(input.closureLines ?? [], input.today, {
+  const closureNotes: ClosureNoteResult[] = judgeClosureLines(input.closureCandidates ?? [], input.today, {
     ...(input.state.closure_reads ? { cache: input.state.closure_reads } : {}),
     ...(input.closureReads ? { results: input.closureReads } : {}),
   }).map((note) => {
@@ -744,8 +745,9 @@ export function buildPlan(input: PlanInput): PlanOutput {
   else delete nextState.suppressed_overrides
 
   // 運休の注記を Gemini で読んだ控え。候補の行を渡されなかった呼び出しでは触らない
-  if (input.closureLines) {
-    const reads = nextClosureReads(input.state.closure_reads, input.closureLines, input.closureReads)
+  if (input.closureCandidates) {
+    const lines = input.closureCandidates.map((candidate) => candidate.line)
+    const reads = nextClosureReads(input.state.closure_reads, lines, input.closureReads)
     if (reads) nextState.closure_reads = reads
     else delete nextState.closure_reads
   }

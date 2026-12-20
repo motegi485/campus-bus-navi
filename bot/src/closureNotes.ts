@@ -4,8 +4,11 @@
  * 2026-12 の年末年始の運休は、リンクの無い「※年末年始 2026年12月28日（月）～2027年1月3（日）は運休します。」
  * という注記だけで告知され、Bot はこれを読まずに通常の時刻を出した（監査の F201）。
  *
- * 誤って全便運休にする害（授業日に「本日の運行はありません」）と、運休を見落とす害（来ないバスを待たせる）の
- * 両方を避けるため、決まった書き方に完全に合う行だけを自動にし、それ以外は要確認（warn）でメールに載せる。
+ * 誤って全便運休にする害（授業日に「本日の運行はありません」）が最も重いので、許可する形にぴったり合う行だけを
+ * 自動にし、それ以外はすべて要確認（warn）でメールに載せる（2026-12-21 ユーザー決定）。判定は judgeByRule の 1 か所で、
+ *   規則の形（RULE_RE）: [見出し] 日付 [～ 日付] [は] [全便][臨時]運休 [します|です|となります|いたします] [。]
+ *   Gemini に回す形（LOOSE_RE）: 見出しと述語は規則と同じで、日付の部分だけが崩れた行（「日」の抜け・「/」・から…まで・ダッシュ）
+ * 前後の行との関係（取り消し線・訂正の矢印など。extractLinks.ts が候補の context に持たせる）があれば、形が合っても要確認。
  * 運休の日付は state に持たず、毎回ページの行から求め直す（取り込めなかったイベントの日と同じ考え方）。
  * ここは純関数だけを置く（extractLinks.ts は候補を集めるだけ、plan.ts が入れる先と警告を決める）。
  */
@@ -14,66 +17,90 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { CONFIG } from './config.js'
 import {
-  CLOSURE_CONTEXT_TAGS,
-  ENUMERATION_SEPARATOR_SOURCE,
-  findDateMatches,
+  CLOSURE_HEADING_SOURCE,
+  closureBody,
   looseDateTokenRe,
-  RANGE_MARK_AT_END_RE,
-  RANGE_MARK_AT_START_RE,
-  rangeMarkInGapRe,
+  RANGE_DASH_CHARS,
+  RANGE_TILDE_CHARS,
   rangeMarkRe,
   resolveDates,
-  TILDE_RE,
-  WEEKDAY_PAREN_RE,
-  weekdayInParen,
   type RawDate,
-  type RawDateMatch,
 } from './extractLinks.js'
 import { closureReadSchema, type ClosureOcrOutcome, type OcrClient } from './ocr.js'
 import { dayOfWeek, daysInclusive, eachDate, isAfter, isBefore, isRealDate, parseDate } from './time.js'
-import type { ClosureRead, StateClosureRead } from './types.js'
+import type { ClosureCandidate, ClosureContext, ClosureRead, StateClosureRead } from './types.js'
 
 /** 曜日番号（0=日 … 6=土）→ 字 */
 const WEEKDAY_CHARS = ['日', '月', '火', '水', '木', '金', '土'] as const
 
 /** その日の曜日の字 */
-export function weekdayChar(date: string): string {
+function weekdayChar(date: string): string {
   return WEEKDAY_CHARS[dayOfWeek(date)]!
 }
 
-/** 行頭の記号（見出し・補足・注記）。除いてから形と除外語を見る（お盆の実例は行頭が「→」） */
-const LEADING_MARK_RE = /^[●○◆◇■□→⇒※\s]+/
-/** 文の形を見るときに除く区切り（読点・句点・中黒・空白） */
-const SEPARATOR_RE = /[、。,.・\s]/g
-/** 見出し（最初の日付より前）の文字数の上限。数字と範囲の記号は含めない */
-const HEADING_MAX_CHARS = 15
-/** 列挙の日付の間に許す区切り（読点・中黒・と・や・及び・空白）だけ */
-const ENUMERATION_GAP_RE = new RegExp(`^(?:${ENUMERATION_SEPARATOR_SOURCE}|\\s)*$`)
-/** 範囲の 2 つの日付の間に許すもの（波ダッシュ 1 つだけ。から・まで・ダッシュ類は規則では読まず Gemini に回す） */
-const RANGE_GAP_RE = new RegExp(`^\\s*${TILDE_RE.source}\\s*$`)
+// ---------------------------------------------------------------------------
+// 許可する形（closureBody の文。行頭の箇条書きの記号を除き、空白を詰めたもの）
+// ---------------------------------------------------------------------------
+
+/** 見出し（空か、CONFIG.closureHeadings の語に「期間」「中」「期間中」が 1 つ付いたもの） */
+const HEADING = `(?:${CLOSURE_HEADING_SOURCE})?`
+/** 述語（[は] [全便][臨時]運休 [します|です|となります|いたします] [。]） */
+const PREDICATE = '(?:は)?(?:全便)?(?:臨時)?運休(?:します|です|となります|いたします)?。?'
+/** 規則の曜日の括弧（曜日の字 1 つだけ） */
+const WEEKDAY = '[（(]([日月火水木金土])[）)]'
+/** Gemini に回す形の曜日の括弧（曜日の字 1 つ。「（月・祝）」も許す） */
+const LOOSE_WEEKDAY = '[（(]([日月火水木金土])(?:・祝)?[）)]'
 
 /**
- * 日付と日付の間の文字の種類（規則の C4 と、Gemini に回すかの判定で共通）。
- *   separator: 区切りだけ / tilde: 波ダッシュ 1 つだけ / range: 区切りと範囲の記号（から・ダッシュ類など）だけ /
- *   other: それ以外の文字がある（「12月26日（土）は授業日、12月28日（月）～…」。運休でない日が同じ行にある可能性）
+ * 規則で自動にする形。グループ: 1〜4 始まりの年・月・日・曜日、5〜8 終わりの年・月・日・曜日（終わりは年・月を省いてよい）。
+ * 日付は 1 つか、波ダッシュ（～ 〜 ~）1 つでつないだ 2 つ（期間）だけ。列挙は自動にしない
  */
-function gapKind(gap: string): 'separator' | 'tilde' | 'range' | 'other' {
-  if (ENUMERATION_GAP_RE.test(gap)) return 'separator'
-  if (RANGE_GAP_RE.test(gap)) return 'tilde'
-  return ENUMERATION_GAP_RE.test(gap.replace(rangeMarkInGapRe(), '')) ? 'range' : 'other'
+const RULE_RE = new RegExp(
+  `^${HEADING}(?:(\\d{4})年)?(\\d{1,2})月(\\d{1,2})日(?:${WEEKDAY})?` +
+    `(?:[～〜~](?:(?:(\\d{4})年)?(\\d{1,2})月)?(\\d{1,2})日(?:${WEEKDAY})?)?${PREDICATE}$`,
+)
+
+/**
+ * Gemini に回す形（日付の書き崩れだけ）。見出しと述語は規則と同じ。日付は緩い月日（「日」の抜け・「/」）で、
+ * どの日付にも曜日の括弧がある（答えを曜日で裏付けるため）。範囲の記号は 1 つ以内（から・より の後ろの まで・迄 は対で 1 つ）。
+ * グループ: 1〜4 始まり、5 範囲の記号、6〜9 終わり、10 まで・迄
+ */
+const LOOSE_RE = new RegExp(
+  `^${HEADING}(?:(\\d{4})[年/])?(\\d{1,2})[月/](\\d{1,2})日?${LOOSE_WEEKDAY}` +
+    `(?:([${RANGE_TILDE_CHARS}${RANGE_DASH_CHARS}]|乃至|から|より)(?:(?:(\\d{4})[年/])?(\\d{1,2})[月/])?(\\d{1,2})日?${LOOSE_WEEKDAY}(まで|迄)?)?` +
+    `${PREDICATE}$`,
+)
+
+/** 行から読んだ日付 1 つ（月の省かれた終わりの日は、始まりの月を入れてある） */
+interface ShapeDate extends RawDate {
+  weekday?: string
+}
+/** 許可する形で読んだ行。range は日付が 2 つ（範囲の記号でつないだ期間） */
+interface Shape {
+  dates: ShapeDate[]
+  range: boolean
 }
 
-/** 前後の行から付いた印（extractLinks.ts の CLOSURE_CONTEXT_TAGS）ごとの、要確認の理由 */
-const CONTEXT_TAG_REASONS: Record<keyof typeof CLOSURE_CONTEXT_TAGS, string> = {
-  struck: '行に取り消し線があります（訂正・取り消しの可能性があります）',
-  afterStruck: '直前の行に取り消し線があります（訂正の可能性があります）',
-  correction: '運休の行の次に「→」で始まる運休の行があります（訂正の可能性があります）',
-  enumeration: '直前の行が列挙の区切り（、・と・及び など）で終わるため、前の行から続く列挙の可能性があります',
+/** 許可する形（RULE_RE・LOOSE_RE）で行を読む。合わなければ null */
+function readShape(line: string, re: RegExp): Shape | null {
+  const m = closureBody(line).match(re)
+  if (!m) return null
+  const loose = re === LOOSE_RE
+  const g = (i: number): number | undefined => (m[i] === undefined ? undefined : Number(m[i]))
+  const date = (y: number, mo: number, d: number, w: number, month?: number): ShapeDate => ({
+    ...(g(y) !== undefined ? { year: g(y)! } : {}),
+    month: g(mo) ?? month!,
+    day: g(d)!,
+    ...(m[w] !== undefined ? { weekday: m[w]! } : {}),
+  })
+  const start = date(1, 2, 3, 4)
+  const endDay = loose ? 8 : 7
+  if (m[endDay] === undefined) return { dates: [start], range: false }
+  // 「～…まで」は範囲の記号が 2 つ（から・より の後ろだけ まで・迄 を対で 1 つと数える）
+  if (loose && m[10] !== undefined && m[5] !== 'から' && m[5] !== 'より') return null
+  const end = loose ? date(6, 7, 8, 9, start.month) : date(5, 6, 7, 8, start.month)
+  return { dates: [start, end], range: true }
 }
-/** 最後の日付の後ろに許す述語（区切りを除いて見る）。（は）（全便・臨時）運休（します 等） */
-const PREDICATE_RE = /^(?:は)?(?:全便|臨時){0,2}運休(?:します|です|となります|いたします)?$/
-/** 列挙で自動にする日付の数の上限（C4） */
-const ENUMERATION_MAX_DATES = 10
 
 /**
  * 運休の注記の年の解決に使う下限の日（今日 − 183 日。先の上限 eventMaxDaysAhead と同じ幅を過去側にも取る）。
@@ -86,13 +113,28 @@ function closureEarliest(today: string): string {
 }
 
 /** 運休の注記の日付の年を決める（resolveDates に closureEarliest を渡す） */
-function resolveClosureDates(raws: RawDate[], today: string): { dates: string[]; yearGuessed: boolean } {
-  return resolveDates(raws, today, closureEarliest(today))
+function resolveClosureDates(raws: RawDate[], today: string): string[] {
+  return resolveDates(raws, today, closureEarliest(today)).dates
 }
 
-/** 緩い形の日付の字句の数（月の無い日も 1 つと数える） */
-function looseTokenCount(line: string): number {
-  return (line.match(looseDateTokenRe()) ?? []).length
+/**
+ * 期間の上限（規則と Gemini の答えで共通）: 実在日、始まり ≦ 終わり、両端を含めて 14 日以内、始まりが今日から 183 日以内。
+ * 通れば注記の全日（今日より前の日を含む）
+ */
+function periodDates(dates: string[], today: string): { dates: string[] } | { reason: string } {
+  const invalid = dates.filter((d) => !isRealDate(d))
+  if (invalid.length > 0) return { reason: `実在しない日付があります（${invalid.join(', ')}）` }
+  const start = dates[0]!
+  const end = dates[dates.length - 1]!
+  if (isAfter(start, end)) return { reason: `範囲の始まりが終わりより後です（${start}〜${end}）` }
+  const days = daysInclusive(start, end)
+  if (days > CONFIG.closureMaxDays) {
+    return { reason: `運休の日数が ${days} 日あり、自動で運休にする上限（${CONFIG.closureMaxDays} 日）を超えます` }
+  }
+  if (parseDate(start).isAfter(parseDate(today).add(CONFIG.eventMaxDaysAhead, 'day'), 'day')) {
+    return { reason: `今日から ${CONFIG.eventMaxDaysAhead} 日より先の日付です（${start}）` }
+  }
+  return { dates: eachDate(start, end) }
 }
 
 /** 緩い形で読んだ日付（月の省かれた日は前の日付の月。前に月が無ければ読まない）。年は resolveClosureDates で決める */
@@ -107,7 +149,7 @@ function looseDates(line: string, today: string): string[] {
     raws.push({ ...(m[1] ? { year: Number(m[1]) } : {}), month: Number(m[2]), day: Number(m[3]) })
   }
   if (raws.length === 0) return []
-  return resolveClosureDates(raws, today).dates
+  return resolveClosureDates(raws, today)
 }
 
 /** 行の範囲の記号の数。始まりの「から」「より」と終わりの「まで」「迄」は対で 1 つと数える */
@@ -118,160 +160,77 @@ function rangeMarkCount(line: string): number {
   return marks.length - starts - ends + Math.max(starts, ends)
 }
 
-/** 行に書かれた「運休」の数 */
-function closureWordCount(line: string): number {
-  return line.split(CONFIG.closureKeyword).length - 1
-}
-
 /**
  * 要確認を人の指定で止めるかの判定に使う、今日以降の日。
- * 緩い形で読めた日付。日付がちょうど 2 つで範囲の記号があれば、その間の日もすべて含める
+ * 緩い形で読めた日付。範囲の形（範囲の記号が 1 つで日付がちょうど 2 つ）なら、その間の日もすべて含める
  * （範囲の両端だけが人の指定で埋まった状態では止めない）。読めない日付は数えない
  */
 export function coverDatesOf(line: string, today: string): string[] {
   const dates = looseDates(line, today).filter((d) => isRealDate(d))
   let all = dates
-  if (dates.length === 2 && rangeMarkCount(line) > 0 && !isAfter(dates[0]!, dates[1]!)) {
+  if (dates.length === 2 && rangeMarkCount(line) === 1 && !isAfter(dates[0]!, dates[1]!)) {
     if (daysInclusive(dates[0]!, dates[1]!) <= CONFIG.periodMaxRangeDays) all = eachDate(dates[0]!, dates[1]!)
   }
   return [...new Set(all)].filter((d) => !isBefore(d, today)).sort()
 }
 
-/**
- * 書き方の形（C2・C4）。見出しは最初の日付より前だけ（数字・範囲の記号なし、15 文字以内）。
- * 日付の間は、区切りだけ（列挙）か波ダッシュ 1 つ（2 つの日付の範囲）。最後の日付の後ろは述語だけ。
- * 合わなければ理由を返す（書き方の崩れ。Gemini に回す候補）
- */
-function arrangementOf(body: string, matches: RawDateMatch[]): { kind: 'single' | 'range' | 'enumeration' } | { reason: string } {
-  const shapeNg = { reason: '決まった書き方（日付＋「は運休します」など）に合いません' }
-  if (matches.length === 0) return shapeNg
-  const heading = body.slice(0, matches[0]!.index).replace(SEPARATOR_RE, '')
-  if (heading.length > HEADING_MAX_CHARS || /\d/.test(heading) || rangeMarkRe().test(heading)) return shapeNg
-  const last = matches[matches.length - 1]!
-  if (!PREDICATE_RE.test(body.slice(last.index + last.length).replace(SEPARATOR_RE, ''))) return shapeNg
-  const gaps = matches.slice(1).map((m, i) => body.slice(matches[i]!.index + matches[i]!.length, m.index))
-  if (gaps.length === 0) return { kind: 'single' }
-  if (gaps.length === 1 && gapKind(gaps[0]!) === 'tilde') return { kind: 'range' }
-  if (matches.length <= ENUMERATION_MAX_DATES && gaps.every((gap) => gapKind(gap) === 'separator')) return { kind: 'enumeration' }
-  return { reason: '日付の並びが決まった形（1 日・波ダッシュの範囲・区切りだけの列挙）に合いません' }
-}
-
-/** 規則（C1〜C8）での判定の結果 */
+/** 行の形だけでの判定の結果（前後の行との関係は judgeClosureLines が見る） */
 export type RuleResult =
   /** 読める日付がすべて今日より前（何もしない。警告も出さない） */
   | { kind: 'past' }
   /** 自動で全便運休にする。dates は注記の全日（今日より前の日を含む。張るのは今日以降だけ） */
   | { kind: 'confirmed'; dates: string[] }
-  /**
-   * 自動にしない（要確認）。irregular は「外れたのが文の形（C2）か日付の並び（C4）だけ」のとき true
-   * （書き方の崩れで、規則で読めた日付からは誤りが分からない。曜日の数と日付の数も合う）
-   */
-  | { kind: 'unconfirmed'; reason: string; irregular: boolean }
+  /** Gemini に回す形（日付の書き崩れだけ）。答えを verifyClosureRead で確かめたときだけ張る */
+  | { kind: 'readable' }
+  /** 自動にしない（要確認） */
+  | { kind: 'unconfirmed'; reason: string }
+
+/** 許可する形に合わない行の理由 */
+const SHAPE_REASON =
+  '決まった書き方（[見出し] 日付 [～ 日付] は運休します）に合いません（見出しは年末年始・お盆・夏季休業などの語だけ）'
+/** Gemini に回す行の理由（要確認になったときの文の頭） */
+const READABLE_REASON = '日付の書き方が決まった形と少し違います（「日」の抜け・から…まで など）'
 
 /**
- * 規則で読む（C1〜C8。要件定義 FR-2 の 7）。すべて満たせば confirmed、1 つでも外れたら unconfirmed。
- * 行は extractLinks.ts の候補（正規化済み・アンカーなし・「運休」と緩い月日を含む）であること
+ * 行の形で判定する（許可する形の 1 か所）。行は extractLinks.ts の候補（正規化済み・アンカーなし・「運休」と緩い月日を含む）。
+ * 規則の形に合い、日付と曜日が確かめられれば confirmed。規則の形に合わず Gemini に回す形に合えば readable。
+ * どちらにも合わなければ unconfirmed
  */
 export function judgeByRule(line: string, today: string): RuleResult {
   // 過去の注記: 緩い形で読める実在日がすべて今日より前（「日」の抜けた終わりの日も数える）
   const loose = looseDates(line, today).filter((d) => isRealDate(d))
   if (loose.length > 0 && loose.every((d) => isBefore(d, today))) return { kind: 'past' }
 
-  const unconfirmed = (reason: string, irregular = false): RuleResult => ({ kind: 'unconfirmed', reason, irregular })
-  // 行頭の記号を除いた文。除外語・形はこれで見る
-  const body = line.replace(LEADING_MARK_RE, '')
-
-  // 前後の行から付いた印（取り消し線・訂正の矢印・前の行から続く列挙。extractLinks.ts が付ける）
-  const tagged = (Object.keys(CLOSURE_CONTEXT_TAGS) as (keyof typeof CLOSURE_CONTEXT_TAGS)[]).find((k) =>
-    body.startsWith(CLOSURE_CONTEXT_TAGS[k]),
-  )
-  if (tagged) return unconfirmed(CONTEXT_TAG_REASONS[tagged])
-  // C1: 「運休」がちょうど 1 回
-  if (closureWordCount(body) !== 1) return unconfirmed('「運休」が 2 回以上書かれています')
-  // C3: 一部の便・条件・時刻・予定・取消・否定・訂正・ほかの運行を表す語
-  const excluded = body.replace(/全便/g, '').match(CONFIG.closureExcludePattern)
-  if (excluded) return unconfirmed(`一部の便・条件・時刻・予定を表す語（${excluded[0]}）があります`)
-  // 範囲の記号で始まる・終わる（「1月3日（日）は運休」の前の行が「※12月28日（月）～」。extractLinks.ts が記号を付けて渡す）
-  if (RANGE_MARK_AT_START_RE.test(body) || RANGE_MARK_AT_END_RE.test(body)) {
-    return unconfirmed('行が範囲の記号で始まる・終わるため、前の行から続く範囲の可能性があります')
-  }
-  // 「運休」の後ろに別の日付・数字が続く（「…は運休します。1月4日から…」）。運休でない日が同じ行にある
-  if (/\d/.test(body.slice(body.indexOf(CONFIG.closureKeyword)))) {
-    return unconfirmed('「運休」の後ろに別の日付・数字があります（運休でない日が同じ行に書かれている可能性）')
-  }
-
-  const matches = findDateMatches(body)
-  const { dates: resolved, yearGuessed } = resolveClosureDates(matches, today)
-
-  // 規則で読めた日付だけで分かる誤り（実在しない日・曜日の食い違い）。書き方が崩れていても、これがあれば要確認
-  const invalid = resolved.filter((d) => !isRealDate(d))
-  if (invalid.length > 0) return unconfirmed(`実在しない日付があります（${invalid.join(', ')}）`)
-  const wrongWeekday = matches
-    .map((m, i) => ({ m, date: resolved[i]! }))
-    .find(({ m, date }) => m.weekday !== undefined && m.weekday !== weekdayChar(date))
-  if (wrongWeekday) {
-    return unconfirmed(
-      `曜日が合わない日付があります（${wrongWeekday.date} は${weekdayChar(wrongWeekday.date)}曜日ですが、掲示は「${wrongWeekday.m.weekday}」）`,
-    )
-  }
-
-  // C2・C4: 書き方の形（見出し・日付の並び・述語）。外れたら書き方の崩れ（irregular）
-  const arrangement = arrangementOf(body, matches)
-  if ('reason' in arrangement) return unconfirmed(arrangement.reason, true)
-  const isRange = arrangement.kind === 'range'
-
-  // C5: 範囲の向き
-  if (isRange && isAfter(resolved[0]!, resolved[1]!)) {
-    return unconfirmed(`範囲の始まりが終わりより後です（${resolved[0]}〜${resolved[1]}）`)
-  }
-  // C6: 年が一意（先頭の日付に年がある。無ければ、すべての日付に曜日があって一致する）
-  if (yearGuessed && matches.some((m) => m.weekday === undefined)) {
+  const shape = readShape(line, RULE_RE)
+  if (!shape) return readShape(line, LOOSE_RE) ? { kind: 'readable' } : { kind: 'unconfirmed', reason: SHAPE_REASON }
+  const unconfirmed = (reason: string): RuleResult => ({ kind: 'unconfirmed', reason })
+  // 年: どの日付にも、年か曜日が書いてある（年の無い日付は曜日で年を裏付ける）
+  if (shape.dates.some((d) => d.year === undefined && d.weekday === undefined)) {
     return unconfirmed('年が書かれておらず、曜日も書かれていない日付があるため、年が決まりません')
   }
-
-  const dates = isRange ? null : [...new Set(resolved)].sort()
-  const days = isRange ? daysInclusive(resolved[0]!, resolved[1]!) : dates!.length
-  // C7: 日数の上限（範囲は両端を含めて、列挙は日数で）
-  if (days > CONFIG.closureMaxDays) {
-    return unconfirmed(`運休の日数が ${days} 日あり、自動で運休にする上限（${CONFIG.closureMaxDays} 日）を超えます`)
+  const resolved = resolveClosureDates(shape.dates, today)
+  const invalid = resolved.filter((d) => !isRealDate(d))
+  if (invalid.length > 0) return unconfirmed(`実在しない日付があります（${invalid.join(', ')}）`)
+  // 書いてある曜日は、すべて実際の曜日と一致する
+  for (let i = 0; i < resolved.length; i++) {
+    const written = shape.dates[i]!.weekday
+    if (written !== undefined && written !== weekdayChar(resolved[i]!)) {
+      return unconfirmed(`曜日が合わない日付があります（${resolved[i]} は${weekdayChar(resolved[i]!)}曜日ですが、掲示は「${written}」）`)
+    }
   }
-  const all = isRange ? eachDate(resolved[0]!, resolved[1]!) : dates!
-  // C8: 終わりの日が今日以降（過ぎた注記は何もしない）、始まりが今日から上限の日数以内
-  if (isBefore(all[all.length - 1]!, today)) return { kind: 'past' }
-  const limit = parseDate(today).add(CONFIG.eventMaxDaysAhead, 'day')
-  if (parseDate(all[0]!).isAfter(limit, 'day')) {
-    return unconfirmed(`今日から ${CONFIG.eventMaxDaysAhead} 日より先の日付です（${all[0]}）`)
-  }
-  return { kind: 'confirmed', dates: all }
+  const period = periodDates(resolved, today)
+  if ('reason' in period) return unconfirmed(period.reason)
+  if (isBefore(period.dates[period.dates.length - 1]!, today)) return { kind: 'past' }
+  return { kind: 'confirmed', dates: period.dates }
 }
 
 // ---------------------------------------------------------------------------
-// 規則で読めない行を Gemini で読む（FR-2 の 7【v1.33】の追補）
+// Gemini に回す形の行を Gemini で読む（FR-2 の 7【v1.33】の追補）
 // ---------------------------------------------------------------------------
 
-/** 行の曜日の括弧ごとの曜日の字（「（祝）」だけの括弧は undefined）。行に書かれた順 */
-function parenWeekdays(line: string): (string | undefined)[] {
-  return (line.match(WEEKDAY_PAREN_RE) ?? []).map((paren) => weekdayInParen(paren))
-}
-
-/**
- * Gemini に回す行か。規則で外れた理由が文の形（C2）か日付の並び（C4）だけで（irregular）、
- * 緩い形の日付の字句（月の無い日を含む）の数と、曜日の字のある括弧の数が同じ（1 つ以上）。
- * 曜日の書かれていない日付がある行は、答えを曜日で裏付けられないので回さず、要確認のメールにする（2026-12-20 ユーザー決定）。
- * 範囲の記号があるのに日付が 1 つだけの行（「12月28日（月）から運休」）は、閉じた範囲として裏付けられない（G2・G3 で必ず落ちる）ので回さない。
- * 日付と日付の間に、区切り・範囲の記号・曜日の括弧以外の文字がある行（「12月26日（土）は授業日、12月28日（月）～…」）も回さない
- * （G2 は行の数字をすべて使う答えしか通さないので、運休でない日まで運休とした誤答だけが通る）
- */
-function isReadableLine(line: string, rule: RuleResult): boolean {
-  if (rule.kind !== 'unconfirmed' || !rule.irregular) return false
-  const weekdays = parenWeekdays(line)
-  const tokens = looseTokenCount(line)
-  if (tokens < 2 && rangeMarkCount(line) > 0) return false
-  // 緩い形の日付の字句の間（「28日」の「日」と曜日の括弧は除いて見る）
-  const found = [...line.matchAll(looseDateTokenRe())]
-  const gaps = found.slice(1).map((m, i) => line.slice(found[i]!.index + found[i]![0].length, m.index))
-  if (gaps.some((gap) => gapKind(gap.replace(/^\s*日/, '').replace(WEEKDAY_PAREN_RE, '')) === 'other')) return false
-  return tokens > 0 && weekdays.length === tokens && weekdays.every((w) => w !== undefined)
+/** 行の曜日の括弧ごとの曜日の字（Gemini に回す形の括弧）。行に書かれた順 */
+function parenWeekdays(line: string): string[] {
+  return [...closureBody(line).matchAll(new RegExp(LOOSE_WEEKDAY, 'g'))].map((m) => m[1]!)
 }
 
 /** 控えのキー（正規化した行の SHA-256） */
@@ -308,7 +267,7 @@ function periodEnds(period: ClosureRead['periods'][number]): { year: number; mon
 }
 
 /**
- * 行に書かれた数字の列と、答えの日付の数字の列が、過不足なく順に一致するか（G2）。
+ * 行に書かれた数字の列と、答えの日付の数字の列が、過不足なく順に一致するか。
  * 答えの日付ごとに「年（書かれた場合）・月・日」。月は前の日付と同じなら省いてよい（「8月13日～15日」）が、
  * 書いてあってもよい（「8月13日～8月15日」）。年は 0 なら行に書かれていないので並べない
  */
@@ -332,68 +291,43 @@ function numbersMatch(lineNumbers: number[], dates: { year: number; month: numbe
 export type ClosureCheck = { ok: true; dates: string[] } | { ok: false; reason: string }
 
 /**
- * Gemini の答えを、行に書かれた数字と曜日で確かめる（G1〜G5）。控えから使うときも毎回かける。
+ * Gemini の答えを、行に書かれた数字と曜日で確かめる。控えから使うときも毎回かける。
  * すべて満たしたときだけ、張る日（注記の全日。今日より前の日を含む）を返す。
- *   G1: kind が all_day で、期間が 1〜10 件
- *   G2: 答えの年（書かれた場合）・月・日の数字の列が、行の数字と過不足なく順に一致する（作り話・取りこぼしを落とす）
- *   G3: 範囲として答えたのは、行に範囲の記号（波ダッシュ・ダッシュ類・から・より・まで）があるときだけ。
- *       あるのに範囲が無いのも落とす。範囲の数は記号の数まで
- *   G4: 行の曜日の括弧の数が答えの日付の数と同じで、順に、答えの曜日・括弧の曜日・実際の曜日が一致する
- *   G5: 実在日・始まり ≦ 終わり・日数の上限（14 日）・今日から 183 日以内（年は書かれていなければ resolveClosureDates で決め、G4 の曜日で裏付ける）
+ *   - 行が Gemini に回す形（LOOSE_RE）である
+ *   - kind が all_day で、期間がちょうど 1 件。行に範囲の記号があれば始まり ≠ 終わり、無ければ 1 日だけ
+ *   - 答えの年（書かれた場合）・月・日の数字の列が、行の数字と過不足なく順に一致する（作り話・取りこぼしを落とす）
+ *   - 行の曜日の括弧の数が答えの日付の数と同じで、順に、答えの曜日・括弧の曜日・実際の曜日が一致する
+ *   - 規則と同じ上限（実在日・始まり ≦ 終わり・14 日・今日から 183 日以内）
  */
 export function verifyClosureRead(line: string, read: ClosureRead, today: string): ClosureCheck {
   const fail = (reason: string): ClosureCheck => ({ ok: false, reason })
+  const shape = readShape(line, LOOSE_RE)
+  if (!shape) return fail('Gemini に回す書き方の行ではありません')
   if (read.kind === 'unstable') return fail('Gemini で 3 回読んでも結果が一致しませんでした')
   if (read.kind !== 'all_day') return fail(`Gemini は全便の運休と読みませんでした（${read.kind}）`)
-  if (read.periods.length === 0 || read.periods.length > 10) return fail(`期間の数が ${read.periods.length} 件です`)
+  if (read.periods.length !== 1) return fail(`期間の数が ${read.periods.length} 件です（1 件だけを受け付けます）`)
 
-  const ends = read.periods.map(periodEnds)
-  const flat = ends.flat()
-  // G2
+  const ends = periodEnds(read.periods[0]!)
+  if (shape.range && ends.length !== 2) return fail('行に範囲の記号があるのに、範囲として読んでいません')
+  if (!shape.range && ends.length !== 1) return fail('行に範囲の記号が無いのに、範囲として読んでいます')
   const lineNumbers = (line.match(/\d+/g) ?? []).map(Number)
-  if (!numbersMatch(lineNumbers, flat)) return fail('答えの日付の数字が、行に書かれた数字と一致しません')
-  // G3（範囲の記号は規則と同じ定義。extractLinks.ts の rangeMarkRe）
-  const markers = rangeMarkCount(line)
-  const ranges = ends.filter((e) => e.length === 2).length
-  if (markers === 0 && ranges > 0) return fail('行に範囲を表す記号が無いのに、範囲として読んでいます')
-  if (markers > 0 && ranges === 0) return fail('行に範囲を表す記号があるのに、範囲として読んでいません')
-  if (ranges > markers) return fail('範囲の数が、行の範囲を表す記号の数より多いです')
-  // G5（年の解決と実在日）
+  if (!numbersMatch(lineNumbers, ends)) return fail('答えの日付の数字が、行に書かれた数字と一致しません')
   const resolved = resolveClosureDates(
-    flat.map((d) => ({ ...(d.year !== 0 ? { year: d.year } : {}), month: d.month, day: d.day })),
+    ends.map((d) => ({ ...(d.year !== 0 ? { year: d.year } : {}), month: d.month, day: d.day })),
     today,
-  ).dates
+  )
   const invalid = resolved.filter((d) => !isRealDate(d))
   if (invalid.length > 0) return fail(`実在しない日付があります（${invalid.join(', ')}）`)
-  // G4
   const weekdays = parenWeekdays(line)
-  if (weekdays.length !== flat.length) return fail('行の曜日の数と、答えの日付の数が一致しません')
-  for (let i = 0; i < flat.length; i++) {
+  if (weekdays.length !== ends.length) return fail('行の曜日の数と、答えの日付の数が一致しません')
+  for (let i = 0; i < ends.length; i++) {
     const actual = weekdayChar(resolved[i]!)
-    if (flat[i]!.weekday !== weekdays[i] || weekdays[i] !== actual) {
-      return fail(`曜日が一致しません（${resolved[i]} は${actual}曜日。掲示「${weekdays[i] ?? ''}」・答え「${flat[i]!.weekday}」）`)
+    if (ends[i]!.weekday !== weekdays[i] || weekdays[i] !== actual) {
+      return fail(`曜日が一致しません（${resolved[i]} は${actual}曜日。掲示「${weekdays[i]}」・答え「${ends[i]!.weekday}」）`)
     }
   }
-  // G5（向き・日数・距離）
-  const dates = new Set<string>()
-  let cursor = 0
-  for (const e of ends) {
-    const start = resolved[cursor]!
-    const end = resolved[cursor + e.length - 1]!
-    cursor += e.length
-    if (isAfter(start, end)) return fail(`範囲の始まりが終わりより後です（${start}〜${end}）`)
-    if (daysInclusive(start, end) > CONFIG.closureMaxDays) {
-      return fail(`運休の日数が自動で運休にする上限（${CONFIG.closureMaxDays} 日）を超えます`)
-    }
-    for (const date of eachDate(start, end)) dates.add(date)
-  }
-  if (dates.size > CONFIG.closureMaxDays) {
-    return fail(`運休の日数が ${dates.size} 日あり、自動で運休にする上限（${CONFIG.closureMaxDays} 日）を超えます`)
-  }
-  const all = [...dates].sort()
-  const limit = parseDate(today).add(CONFIG.eventMaxDaysAhead, 'day')
-  if (parseDate(all[0]!).isAfter(limit, 'day')) return fail(`今日から ${CONFIG.eventMaxDaysAhead} 日より先の日付です（${all[0]}）`)
-  return { ok: true, dates: all }
+  const period = periodDates(resolved, today)
+  return 'reason' in period ? fail(period.reason) : { ok: true, dates: period.dates }
 }
 
 /** どう読んで決めたか（通知メールの表の「読み方」） */
@@ -415,8 +349,20 @@ export interface ClosureReadResults {
   failures: Map<string, string>
 }
 
+/** 前後の行との関係ごとの、要確認の理由 */
+const CONTEXT_REASONS: Record<ClosureContext, string> = {
+  struck: '行に取り消し線があります（訂正・取り消しの可能性があります）',
+  afterStruck: '直前の行に取り消し線があります（訂正の可能性があります）',
+  continuation: '直前の行が範囲の記号か列挙の区切りで終わるため、前の行から続く注記の可能性があります',
+  arrowClosure: '運休の行が続き、後ろの行が「→」で始まります（訂正の可能性があります）',
+  arrowChange: '次の行が「→」で始まり、変更・訂正・取り消しなどを表す語があります（訂正の可能性があります）',
+  precedingNote: '直前の行に別の文があります（見出し・但し書きの可能性があります）',
+  followingNote: '次の行に別の文があります（但し書き・補足の可能性があります）',
+}
+
 /** 運休の注記 1 行の判定（過去の注記は含めない） */
 export interface ClosureNote {
+  /** ページの文（正規化しただけのもの。メール・警告にそのまま出す） */
   line: string
   /** confirmed: 自動で全便運休にする / unconfirmed: 要確認（warn でメールに載せる） */
   status: 'confirmed' | 'unconfirmed'
@@ -430,39 +376,42 @@ export interface ClosureNote {
 }
 
 /**
- * Gemini で読む必要がある行（Gemini に回す書き方で、使える控えが無い。過ぎた注記は除く）。
+ * Gemini で読む必要がある行（Gemini に回す形で、前後の行との関係が無く、使える控えが無い。過ぎた注記は除く）。
  * index.ts がイベントの画像の後・学年暦の前に読む（AC-5 の読み取り対象の数には入れない。ocr.ts の ocrClientDecision）
  */
-export function closureReadTargets(lines: string[], cache: unknown, today: string): string[] {
+export function closureReadTargets(candidates: ClosureCandidate[], cache: unknown, today: string): string[] {
   const { reads } = usableClosureReads(cache)
-  return lines.filter((line) => {
-    if (!isReadableLine(line, judgeByRule(line, today))) return false
-    return reads[closureLineKey(line)]?.line !== line
-  })
+  return candidates
+    .filter(({ line, context }) => !context && judgeByRule(line, today).kind === 'readable' && reads[closureLineKey(line)]?.line !== line)
+    .map(({ line }) => line)
 }
 
 /**
- * 運休の注記の候補の行を判定する（過ぎた注記は落とす）。
- * 規則で確定すればそれを使う。Gemini に回す行は、控えか今回の読み取りの答えを verifyClosureRead で確かめ、
- * 通ったときだけ確定にする。読めなかった・確かめられなかった行は要確認
+ * 運休の注記の候補を判定する（過ぎた注記は落とす）。前後の行との関係があれば要確認。
+ * 規則で確定すればそれを使う。Gemini に回す形の行は、控えか今回の読み取りの答えを verifyClosureRead で確かめ、
+ * 通ったときだけ確定にする。それ以外はすべて要確認
  */
 export function judgeClosureLines(
-  lines: string[],
+  candidates: ClosureCandidate[],
   today: string,
   reads: { cache?: unknown; results?: ClosureReadResults } = {},
 ): ClosureNote[] {
   const notes: ClosureNote[] = []
   const cache = usableClosureReads(reads.cache).reads
-  for (const line of lines) {
+  for (const { line, context } of candidates) {
     const rule = judgeByRule(line, today)
     if (rule.kind === 'past') continue
     const coverDates = coverDatesOf(line, today)
+    const unconfirmed = (reason: string): ClosureNote => ({ line, status: 'unconfirmed', dates: [], reason, coverDates })
+    if (context) {
+      notes.push(unconfirmed(CONTEXT_REASONS[context]))
+      continue
+    }
     if (rule.kind === 'confirmed') {
       notes.push({ line, status: 'confirmed', dates: rule.dates, via: 'rule', coverDates })
       continue
     }
-    const unconfirmed = (reason: string): ClosureNote => ({ line, status: 'unconfirmed', dates: [], reason, coverDates })
-    if (!isReadableLine(line, rule)) {
+    if (rule.kind === 'unconfirmed') {
       notes.push(unconfirmed(rule.reason))
       continue
     }
@@ -474,15 +423,13 @@ export function judgeClosureLines(
     if (!record) {
       const failure = reads.results?.failures.get(key)
       notes.push(
-        unconfirmed(
-          `${rule.reason}。Gemini で読めませんでした（${failure ?? '読み取りを行っていません'}）。翌日の実行で読み直します`,
-        ),
+        unconfirmed(`${READABLE_REASON}。Gemini で読めませんでした（${failure ?? '読み取りを行っていません'}）。翌日の実行で読み直します`),
       )
       continue
     }
     const checked = verifyClosureRead(line, record, today)
     if (!checked.ok) {
-      notes.push(unconfirmed(`${rule.reason}。Gemini の読み取りを、行の数字と曜日で確かめられませんでした（${checked.reason}）`))
+      notes.push(unconfirmed(`${READABLE_REASON}。Gemini の読み取りを、行の数字と曜日で確かめられませんでした（${checked.reason}）`))
       continue
     }
     if (checked.dates.every((date) => isBefore(date, today))) continue // 読めた注記の全日が過ぎた

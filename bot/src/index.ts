@@ -115,7 +115,9 @@ async function main(): Promise<void> {
     })),
   )
   // FR-2 の 7【v1.33】運休の注記の候補（自動で全便運休にするかは plan.ts が決める）
-  if (extracted.closureLines.length > 0) log('extractLinks', `運休の注記の候補 ${extracted.closureLines.length} 件`, extracted.closureLines)
+  if (extracted.closureCandidates.length > 0) {
+    log('extractLinks', `運休の注記の候補 ${extracted.closureCandidates.length} 件`, extracted.closureCandidates)
+  }
 
   // ---- 4. 祝日 ---------------------------------------------------------
   const holidaysResult = await fetchHolidays()
@@ -188,8 +190,8 @@ async function main(): Promise<void> {
   const ocrStats = { matched: 0, total: 0, majority: 0 }
   let ocrClient: OcrClient | null = null
 
-  // 規則で読めない運休の注記の行（控えの無いもの）も、同じクライアントで読む（FR-2 の 7【v1.33】）
-  const closureTargets = closureReadTargets(extracted.closureLines, state.closure_reads, today)
+  // Gemini に回す形の運休の注記の行（控えの無いもの）も、同じクライアントで読む（FR-2 の 7【v1.33】）
+  const closureTargets = closureReadTargets(extracted.closureCandidates, state.closure_reads, today)
 
   // 学年暦の PDF・運休の注記も同じクライアント（同じ呼び出し上限）で読む。
   // AC-5（鍵が無く読み取り対象があれば失敗）は画像・PDF だけで判定する（ocr.ts の ocrClientDecision）
@@ -324,7 +326,7 @@ async function main(): Promise<void> {
     // 時刻表リンクを1件も抽出できていない実行では、消えたイベントの連続確認を進めない
     extractionHealthy: classified.length > 0,
     academic: { results: academicResults, pageHealthy: academicPageHealthy },
-    closureLines: extracted.closureLines,
+    closureCandidates: extracted.closureCandidates,
     closureReads,
   })
   warnings.push(...planned.warnings)

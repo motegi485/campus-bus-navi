@@ -91,7 +91,7 @@ function runPipeline(state: State = { version: 1 }, withClosures = false) {
     runAt: RUN_AT,
     readTimetable: baselineRead,
     timetableExists: baselineExists,
-    ...(withClosures ? { closureLines: extracted.closureLines } : {}),
+    ...(withClosures ? { closureCandidates: extracted.closureCandidates } : {}),
   })
   return { classified, decisions, planned }
 }

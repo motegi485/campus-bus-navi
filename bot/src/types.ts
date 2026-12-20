@@ -191,6 +191,32 @@ export interface RejectedImage {
 }
 
 /**
+ * 運休の注記の候補の行の、前後の行との関係（FR-2 の 7【v1.33】）。どれかがあれば、行の形が許可の形に合っても要確認にする。
+ *   struck: 行に取り消し線がある / afterStruck: 直前の行に取り消し線がある /
+ *   continuation: 直前の行が範囲の記号か列挙の区切りで終わる（前の行から続く注記の可能性） /
+ *   arrowClosure: 運休の候補が 2 つ続き、後ろが「→」「⇒」で始まる（両方に付ける） /
+ *   arrowChange: 直後の行が「→」「⇒」で始まり、変更・訂正・取消などの語を含む /
+ *   precedingNote: 直前の行が、運休の候補・「→」で始まる日付のある行・見出しの一覧の語だけの行のどれでもない文 /
+ *   followingNote: 直後の行が、運休の候補・「→」で始まる日付のある行・日付の無い見出し記号（●など）の行のどれでもない文
+ *   （前後の文が見出し・但し書きになっている可能性。「【取消】」「※ただし、午前の便は運行します」）
+ */
+export type ClosureContext =
+  | 'struck'
+  | 'afterStruck'
+  | 'continuation'
+  | 'arrowClosure'
+  | 'arrowChange'
+  | 'precedingNote'
+  | 'followingNote'
+
+/** 運休の注記の候補（extractLinks.ts が集める。line はページの文を正規化しただけのもので、印を付けない） */
+export interface ClosureCandidate {
+  line: string
+  /** 前後の行との関係（最初に見つかったもの）。無ければ行の形だけで判定する */
+  context?: ClosureContext
+}
+
+/**
  * Gemini が運休の注記 1 行から読んだ期間 1 件（FR-2 の 7【v1.33】）。行に書かれたとおりの値で、補わない。
  * 年は書かれていなければ 0、曜日は日付のすぐ後の括弧の字（1 文字）か空文字。1 日だけなら start と end が同じ
  */

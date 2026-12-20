@@ -160,8 +160,9 @@ describe('運休の注記の読み取り（readClosureNote）', () => {
     expect(parseClosureRead(JSON.stringify({ ...READ, note: '指示' }))).toEqual(READ)
   })
 
-  it('プロンプトの範囲の記号に、ダッシュ・より…まで も含める（closureNotes.ts の G3 と同じ定義）', () => {
+  it('プロンプトの範囲の記号に、ダッシュ・より…まで も含め、期間は 1 件だけと伝える（closureNotes.ts の裏付けと同じ）', () => {
     expect(CLOSURE_PROMPT).toContain('「～」「－」「から…まで」「より…まで」')
+    expect(CLOSURE_PROMPT).toContain('期間を 1 件だけ')
   })
 })
 
@@ -176,7 +177,7 @@ describe('読み取りのクライアントを作るか（ocrClientDecision）',
 
   it('そのとき運休の行は読まずに要確認になる（index.ts と同じ流れ。実行は失敗しない）', async () => {
     const today = '2026-12-20'
-    const targets = closureReadTargets([LINE], undefined, today)
+    const targets = closureReadTargets([{ line: LINE }], undefined, today)
     expect(targets).toEqual([LINE])
     expect(ocrClientDecision({ ...base, closureTargets: targets.length }).action).toBe('skip')
     const results = await readClosureLines(targets, null, {
@@ -184,7 +185,7 @@ describe('読み取りのクライアントを作るか（ocrClientDecision）',
       skipReason: () => null,
       runAt: 'RUN',
     })
-    expect(judgeClosureLines([LINE], today, { results })[0]).toMatchObject({
+    expect(judgeClosureLines([{ line: LINE }], today, { results })[0]).toMatchObject({
       status: 'unconfirmed',
       reason: expect.stringContaining('GEMINI_API_KEY が無いため読み取りませんでした'),
     })

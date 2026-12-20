@@ -6,7 +6,7 @@
 import * as cheerio from 'cheerio'
 import type { AnyNode, Element, Text } from 'domhandler'
 import { CONFIG } from './config.js'
-import type { ClassifiedLink, LinkInfo, LinkKind, Season, Warning } from './types.js'
+import type { ClassifiedLink, ClosureCandidate, ClosureContext, LinkInfo, LinkKind, Season, Warning } from './types.js'
 import { formatDate, isAfter, isBefore, isRealDate, parseDate, todayJst } from './time.js'
 import { checkUrl } from './url.js'
 
@@ -48,47 +48,54 @@ export const looseDateTokenRe = (): RegExp =>
   /(?<!\d)(?:(?:(\d{4})\s*[年/]\s*)?(\d{1,2})\s*[月/]\s*(\d{1,2})(?!\d)|(\d{1,2})\s*日)/g
 
 /** 範囲の記号のうち波ダッシュの仲間（U+FF5E・U+301C・ASCII・U+223C「∼」）。時刻表リンクの行の TILDE_RE は変えない */
-const RANGE_TILDE_CHARS = '～〜~∼'
+export const RANGE_TILDE_CHARS = '～〜~∼'
 /** 範囲の記号のうちダッシュ類（－ ― ‐ - ー — – −） */
-const RANGE_DASH_CHARS = String.raw`－―‐\-ー—–−`
+export const RANGE_DASH_CHARS = String.raw`－―‐\-ー—–−`
 /** 範囲の記号のうち語（から・より・まで・乃至・迄） */
 const RANGE_WORD_SOURCE = 'から|より|まで|乃至|迄'
 /**
- * 範囲を表す記号（運休の注記。規則・Gemini の答えの裏付け・前の行から続く範囲の検査で同じ定義を使う。v1.33）。
+ * 範囲を表す記号（運休の注記。要確認を止める日の数え方と、前の行から続く範囲の検査で同じ定義を使う。v1.33）。
  * 波ダッシュの仲間、ダッシュ類（数字・「日」・曜日の括弧の直後のものだけ。「スクールバス」の長音を数えない）、
  * から・より・まで・乃至・迄
  */
 const RANGE_MARK_SOURCE = String.raw`[${RANGE_TILDE_CHARS}]|(?<=[\d日）)]\s*)[${RANGE_DASH_CHARS}]|${RANGE_WORD_SOURCE}`
 /** 範囲の記号を数える・探す（g） */
 export const rangeMarkRe = (): RegExp => new RegExp(RANGE_MARK_SOURCE, 'g')
-/** 日付と日付の間に置かれた範囲の記号（間の文字だけを見るので、ダッシュ類も前の字を問わない。g） */
-export const rangeMarkInGapRe = (): RegExp => new RegExp(`[${RANGE_TILDE_CHARS}${RANGE_DASH_CHARS}]|${RANGE_WORD_SOURCE}`, 'g')
-/** 範囲の記号で終わる行（後ろの句読点・空白は除いて見る）。グループ 1 が記号 */
-export const RANGE_MARK_AT_END_RE = new RegExp(`(${RANGE_MARK_SOURCE})[\\s。、，,.]*$`)
-/** 範囲の記号で始まる行（前の行から記号を付けて渡した形を含む。行頭なので、ダッシュ類は前の字を問わない） */
-export const RANGE_MARK_AT_START_RE = new RegExp(`^(?:[${RANGE_TILDE_CHARS}${RANGE_DASH_CHARS}]|${RANGE_WORD_SOURCE})`)
-/** 列挙の区切り（読点・中黒・と・や・及び）。空白は含めない */
-export const ENUMERATION_SEPARATOR_SOURCE = String.raw`[、，,・とや]|及び`
-/** 列挙の区切りで終わる行（「※12月28日（月）及び」） */
-const ENUMERATION_AT_END_RE = new RegExp(`(?:${ENUMERATION_SEPARATOR_SOURCE})\\s*$`)
+/** 範囲の記号で終わる行（後ろの句読点・空白は除いて見る） */
+const RANGE_MARK_AT_END_RE = new RegExp(`(?:${RANGE_MARK_SOURCE})[\\s。、，,.]*$`)
+/** 列挙の区切り（読点・中黒・と・や・及び）で終わる行（「※12月28日（月）及び」） */
+const ENUMERATION_AT_END_RE = /(?:[、，,・とや]|及び)\s*$/
 
+/** 運休の注記の行頭の箇条書きの記号（取り除いてから形を見る。お盆の実例は行頭が「→」） */
+const CLOSURE_LEADING_MARK_RE = /^[●○◆◇■□※・→⇒\s]+/
 /**
- * 前後の行から、運休の候補を自動にしない理由の印（候補の行の頭に付けて渡す。closureNotes.ts が要確認にする）。
- *   struck: 行に取り消し線（<s>・<del>・<strike>）がある / afterStruck: 直前の行に取り消し線がある /
- *   correction: 運休の候補の次の行が「→」「⇒」で始まる運休の候補（訂正の可能性。両方の行に付ける） /
- *   enumeration: 直前の行が列挙の区切りで終わる（前の行から続く列挙の可能性。行頭の「・」の箇条書きと区別するため、
- *   範囲の記号のように記号そのものは付けない）
+ * 運休の注記の形を見るための文（closureNotes.ts の許可の形と、前の行の見出しの判定で使う）。
+ * 正規化し、行頭の箇条書きの記号を除き、空白を詰める（数字と数字の間の空白は残す。「12月2 8日」を 28 日と読まない）
  */
-export const CLOSURE_CONTEXT_TAGS = {
-  struck: '［取り消し線のある行］',
-  afterStruck: '［直前の行に取り消し線］',
-  correction: '［矢印で続く運休の行］',
-  enumeration: '［前の行から続く列挙］',
-} as const
+export function closureBody(line: string): string {
+  return normalizeLineText(line)
+    .replace(CLOSURE_LEADING_MARK_RE, '')
+    .replace(/(?<!\d)\s+|\s+(?!\d)/g, '')
+}
+/** 運休の注記の見出し（CONFIG.closureHeadings の語。後ろに「期間」「中」「期間中」が 1 つ付いてよい）。closureBody の文に当てる */
+export const CLOSURE_HEADING_SOURCE = `(?:${[...CONFIG.closureHeadings]
+  .sort((a, b) => b.length - a.length)
+  .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  .join('|')})(?:期間中|期間|中)?`
+/** 見出しの一覧の語だけの行（「● 冬季休業」）。運休の候補の前にあっても、日付の無い文として要確認にしない */
+const CLOSURE_HEADING_LINE_RE = new RegExp(`^${CLOSURE_HEADING_SOURCE}$`)
+
 /** 行頭が「→」「⇒」の行（訂正の矢印の検査） */
 const ARROW_LINE_RE = /^[→⇒]/
-/** 取り消し線の要素 */
-const STRUCK_SELECTOR = 's, del, strike'
+/** 運休の候補の直後の「→」の行で、訂正の意味がありうる語（「→12月29日（火）に変更しました」） */
+const ARROW_CHANGE_RE = /変更|訂正|取消|取り消|中止|延期|誤/
+/** 取り消し線の要素（タグと、style の line-through） */
+const STRUCK_SELECTOR = 's, del, strike, [style*="line-through" i]'
+
+/** 緩い形の月日（月の無い日だけは数えない）がある行か */
+function hasLooseMonthDay(normalized: string): boolean {
+  return [...normalized.matchAll(looseDateTokenRe())].some((m) => m[2] !== undefined)
+}
 
 /**
  * 運休の注記の候補か（FR-2 の 7【v1.33】）。「運休」を含み、緩い形の月日（月の無い日だけの行は除く）がある行。
@@ -96,8 +103,16 @@ const STRUCK_SELECTOR = 's, del, strike'
  * 自動で運休にするかの判定は closureNotes.ts が行う
  */
 export function isClosureCandidate(normalized: string): boolean {
-  if (!normalized.includes(CONFIG.closureKeyword)) return false
-  return [...normalized.matchAll(looseDateTokenRe())].some((m) => m[2] !== undefined)
+  return normalized.includes(CONFIG.closureKeyword) && hasLooseMonthDay(normalized)
+}
+
+/**
+ * 運休の候補の前後にあってよい行: 別の運休の候補と、「→」「⇒」で始まる日付のある補足の行（お盆の実例の
+ * 「→ 8月12日（水）大学発10：00 最終時刻」）。それ以外の文は、見出し・但し書き（「【取消】」「※ただし…」）の可能性がある。
+ * 前の行では見出しの一覧の語だけの行（「● 冬季休業」）、次の行では日付の無い見出し記号の行（「● 後期授業期間」）も許す
+ */
+function isNeutralNeighbor(normalized: string): boolean {
+  return isClosureCandidate(normalized) || (ARROW_LINE_RE.test(normalized) && hasLooseMonthDay(normalized))
 }
 
 // ---------------------------------------------------------------------------
@@ -302,28 +317,23 @@ function futureDatesInLine(normalized: string, today: string): string[] {
  * 【v1.33】同じ走査で、運休の注記の候補（isClosureCandidate）も集める。記号（●・→・※・なし）を問わない。
  * 候補になった行は possible_missed_dates にしない（同じ行が 2 つの警告になるのを避ける。
  * 運休の注記の判定と警告は closureNotes.ts と plan.ts が行う）。
- * 直前の行（アンカーの無い行・区間。空の行は飛ばす）が範囲の記号で終わるとき（「※12月28日（月）～」の次の
- * 「1月3日（日）は運休します」）は、前の行から続く範囲の可能性があるので、その記号を候補の行の頭に付けて渡す
- * （closureNotes.ts は範囲の記号で始まる行を要確認にする）。
- * 直前の行が列挙の区切りで終わる候補・取り消し線のある候補・取り消し線の行の次の候補・運休の候補の次の「→」の候補
- * （と、その前の候補）には、CLOSURE_CONTEXT_TAGS の印を頭に付けて渡す（closureNotes.ts が要確認にする）
+ * 前後の行との関係（取り消し線・前の行から続く注記・訂正の矢印・前後の但し書き。types.ts の ClosureContext）は、
+ * 行の文字列に印を付けずに、候補の context に持たせる（closureNotes.ts が要確認にする）。
+ * 前後の行は、アンカーの無い行・区間（空の行は飛ばす）。アンカーを含む行・区間とボックスの境で途切れる
  */
 function findUnusedDateLines(
   $: cheerio.CheerioAPI,
   usedNodes: Set<AnyNode>,
   multiAnchorBlocks: Set<AnyNode>,
   today: string,
-): { unused: string[]; closureLines: string[] } {
+): { unused: string[]; closureCandidates: ClosureCandidate[] } {
   const unused: string[] = []
-  const closureLines: string[] = []
-  /**
-   * 直前の行（アンカーを含む行・区間の後は null。空の行は飛ばす）。
-   * struck は取り消し線があるか、closureIndex はその行が運休の候補なら closureLines の位置
-   */
-  let previous: { text: string; struck: boolean; closureIndex: number | null } | null = null
-  const tagClosureLine = (index: number, tag: string): void => {
-    const line = closureLines[index]!
-    if (!Object.values(CLOSURE_CONTEXT_TAGS).some((t) => line.startsWith(t))) closureLines[index] = `${tag} ${line}`
+  const candidates: ClosureCandidate[] = []
+  /** 直前の行（アンカーを含む行・区間の後は null。空の行は飛ばす）。candidate はその行が運休の候補ならその候補 */
+  let previous: { text: string; struck: boolean; candidate: ClosureCandidate | null } | null = null
+  /** 前後の行との関係を付ける（最初のものを残す。どれでも要確認になる） */
+  const mark = (candidate: ClosureCandidate, context: ClosureContext): void => {
+    candidate.context ??= context
   }
   /** text が null はアンカーを含む行。asPreviousOnly はリンクの適用日に使った行（直前の行としてだけ数える） */
   const check = (text: string | null, struck: boolean, asPreviousOnly = false): void => {
@@ -334,35 +344,51 @@ function findUnusedDateLines(
     const normalized = normalizeLineText(text)
     if (normalized === '') return // 空の行（&nbsp;・空白・<br> だけ）は直前の行の記憶を変えない
     const before = previous
-    previous = { text: normalized, struck, closureIndex: null }
+    // 運休の候補の直後の行: 「→」の訂正（「→12月29日（火）に変更しました」）と、但し書き（「※ただし…」）
+    if (before?.candidate) {
+      if (ARROW_LINE_RE.test(normalized) && ARROW_CHANGE_RE.test(normalized)) mark(before.candidate, 'arrowChange')
+      const sectionHeading = BULLET_RE.test(normalized) && !hasLooseMonthDay(normalized)
+      if (!isNeutralNeighbor(normalized) && !sectionHeading) mark(before.candidate, 'followingNote')
+    }
+    previous = { text: normalized, struck, candidate: null }
     if (asPreviousOnly) return
     if (!isClosureCandidate(normalized)) {
       if (futureDatesInLine(normalized, today).length > 0) unused.push(normalized)
       return
     }
-    const carried = before?.text.match(RANGE_MARK_AT_END_RE)?.[1]
-    let line = carried ? `${carried} ${normalized}` : normalized
-    if (struck) line = `${CLOSURE_CONTEXT_TAGS.struck} ${line}`
-    else if (before?.struck) line = `${CLOSURE_CONTEXT_TAGS.afterStruck} ${line}`
-    else if (ARROW_LINE_RE.test(normalized) && before?.closureIndex != null) {
-      // 運休の候補の次の「→」の運休の候補は、訂正の可能性があるので両方を要確認にする
-      line = `${CLOSURE_CONTEXT_TAGS.correction} ${line}`
-      tagClosureLine(before.closureIndex, CLOSURE_CONTEXT_TAGS.correction)
-    } else if (before && ENUMERATION_AT_END_RE.test(before.text)) line = `${CLOSURE_CONTEXT_TAGS.enumeration} ${line}`
-    let index = closureLines.indexOf(line)
-    if (index < 0) index = closureLines.push(line) - 1
-    previous.closureIndex = index
+    let candidate = candidates.find((c) => c.line === normalized)
+    if (!candidate) {
+      candidate = { line: normalized }
+      candidates.push(candidate)
+    }
+    previous.candidate = candidate
+    if (struck) mark(candidate, 'struck')
+    if (!before) return
+    if (before.struck) mark(candidate, 'afterStruck')
+    if (RANGE_MARK_AT_END_RE.test(before.text) || ENUMERATION_AT_END_RE.test(before.text)) mark(candidate, 'continuation')
+    if (!isNeutralNeighbor(before.text) && !CLOSURE_HEADING_LINE_RE.test(closureBody(before.text))) mark(candidate, 'precedingNote')
+    // 運休の候補の次の「→」の運休の候補は、訂正の可能性があるので両方を要確認にする
+    if (ARROW_LINE_RE.test(normalized) && before.candidate) {
+      mark(candidate, 'arrowClosure')
+      mark(before.candidate, 'arrowClosure')
+    }
   }
 
   for (const box of $(CONFIG.announceBoxSelector).toArray() as Element[]) {
     if (usedNodes.has(box)) continue // md-box 直下のアンカーで、ボックス全体を lineText に使った
     previous = null
+    // 取り消し線: 行（区間）の中、行の要素そのもの、ボックスの祖先のどれかにあるもの
+    const boxStruck = $(box).closest(STRUCK_SELECTOR).length > 0
+    const struckElement = (el: Element): boolean =>
+      boxStruck || $(el).is(STRUCK_SELECTOR) || $(el).find(STRUCK_SELECTOR).length > 0
     for (const node of box.children as AnyNode[]) {
       if (isIgnorableNode(node)) continue
       if (multiAnchorBlocks.has(node)) {
+        // <br> の区間に分けると区間をまたぐ要素が切れるので、ブロックのどこかに取り消し線があれば全区間に付ける
+        const blockStruck = struckElement(node as Element)
         for (const segment of ($(node as Element).html() ?? '').split(/<br\s*\/?>/i)) {
           const $seg = cheerio.load(`<div>${segment}</div>`)
-          check($seg('a').length > 0 ? null : $seg('div').first().text(), $seg(STRUCK_SELECTOR).length > 0)
+          check($seg('a').length > 0 ? null : $seg('div').first().text(), blockStruck)
         }
         continue
       }
@@ -371,21 +397,21 @@ function findUnusedDateLines(
         previous = null
         continue
       }
-      const struck = node.type === 'tag' && ($(node as Element).is(STRUCK_SELECTOR) || $(node as Element).find(STRUCK_SELECTOR).length > 0)
+      const struck = node.type === 'tag' ? struckElement(node as Element) : boxStruck
       check(line.text, struck, usedNodes.has(node))
     }
   }
-  return { unused, closureLines }
+  return { unused, closureCandidates: candidates }
 }
 
 export interface ExtractResult {
   links: LinkInfo[]
   warnings: Warning[]
   /**
-   * 運休の注記の候補（正規化した行。ページ上の順、重複なし。FR-2 の 7【v1.33】）。
+   * 運休の注記の候補（正規化した行と、前後の行との関係。ページ上の順、行の重複なし。FR-2 の 7【v1.33】）。
    * アンカーを含まない行だけ。自動で全便運休にするかは closureNotes.ts が決める
    */
-  closureLines: string[]
+  closureCandidates: ClosureCandidate[]
 }
 
 export function extractLinks(
@@ -521,7 +547,7 @@ export function extractLinks(
     )
   }
 
-  return { links, warnings, closureLines: scanned.closureLines }
+  return { links, warnings, closureCandidates: scanned.closureCandidates }
 }
 
 // ---------------------------------------------------------------------------
@@ -532,43 +558,6 @@ export interface RawDate {
   year?: number
   month: number
   day: number
-}
-
-/** findDateMatches の 1 件。日付の直後の曜日の括弧と、行の中の位置も持つ */
-export interface RawDateMatch extends RawDate {
-  /**
-   * 直後の曜日の括弧の中の曜日の字（「（月・祝）」なら「月」）。括弧が無い・曜日の字が無い（「（祝）」）ときは undefined。
-   * 曜日の字が 2 つ以上ある（「（土・日）」）ときはつなげた文字列（「土日」）になり、どの曜日とも一致しない
-   */
-  weekday?: string
-  /** 日付（と直後の曜日の括弧）が行の中で占める範囲 */
-  index: number
-  length: number
-}
-
-/** 曜日の括弧の中の曜日の字（「（月・祝）」→「月」、「（土・日）」→「土日」、「（祝）」→ undefined） */
-export function weekdayInParen(paren: string): string | undefined {
-  const chars = paren.match(/[日月火水木金土]/g)
-  return chars ? chars.join('') : undefined
-}
-
-/** findRawDates と同じ日付の読み方（dateRe）で、直後の曜日の括弧と位置も返す（運休の注記の判定用。v1.33） */
-export function findDateMatches(normalized: string): RawDateMatch[] {
-  const re = new RegExp(`${dateRe().source}(?:\\s*([（(][日月火水木金土祝・\\s]+[）)]))?`, 'g')
-  const out: RawDateMatch[] = []
-  let m: RegExpExecArray | null
-  while ((m = re.exec(normalized)) !== null) {
-    const weekday = m[4] ? weekdayInParen(m[4]) : undefined
-    out.push({
-      ...(m[1] ? { year: Number(m[1]) } : {}),
-      month: Number(m[2]),
-      day: Number(m[3]),
-      ...(weekday ? { weekday } : {}),
-      index: m.index,
-      length: m[0].length,
-    })
-  }
-  return out
 }
 
 export function findRawDates(normalized: string): RawDate[] {

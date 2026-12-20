@@ -26,7 +26,8 @@ const HUMAN_NEW_YEAR: Record<string, string> = {
   '2027-01-04': 'timetable_vacation_winter_weekday',
 }
 
-function plan(options: Partial<PlanInput> & { closureLines: string[]; today: string }) {
+/** closureLines は候補の行（前後の行との関係なし） */
+function plan({ closureLines, ...options }: Partial<PlanInput> & { closureLines: string[]; today: string }) {
   return buildPlan({
     decisions: [],
     intermediates: new Map(),
@@ -37,6 +38,7 @@ function plan(options: Partial<PlanInput> & { closureLines: string[]; today: str
     readTimetable: () => null,
     timetableExists: () => true,
     ...options,
+    closureCandidates: closureLines.map((line) => ({ line })),
   })
 }
 
@@ -45,7 +47,7 @@ const closureWarnings = (planned: ReturnType<typeof plan>) => planned.warnings.f
 
 describe('実物の年末年始の行（2026-12-20 のページ）', () => {
   it('抽出すると候補は年末年始の行だけ', () => {
-    expect(extractLinks(SNAPSHOT_1220, undefined, '2026-12-20').closureLines).toEqual([NEW_YEAR])
+    expect(extractLinks(SNAPSHOT_1220, undefined, '2026-12-20').closureCandidates).toEqual([{ line: NEW_YEAR }])
   })
 
   // 規則では「1月3（日）」を読めないので要確認。人の指定で行の日がすべて埋まっていれば警告は出ない
@@ -210,7 +212,7 @@ describe('実物の年末年始の行 × Gemini（控えあり・控えなし・
     })
     expect(planned.calendar.managed.closed).toEqual({})
     expect(closureWarnings(planned)[0]!.message).toContain('3 回読んでも結果が一致しませんでした')
-    expect(closureReadTargets([NEW_YEAR], planned.nextState.closure_reads, '2026-12-21')).toEqual([])
+    expect(closureReadTargets([{ line: NEW_YEAR }], planned.nextState.closure_reads, '2026-12-21')).toEqual([])
   })
 
   // 見直しの指摘 7: 壊れた控えで実行が例外にならない
@@ -251,7 +253,7 @@ describe('実物の年末年始の行 × Gemini（控えあり・控えなし・
 
 describe('規則で確定した行', () => {
   const TODAY = '2026-10-03'
-  const LINE = '● 10月20日（火）、10月21日（水）は運休します'
+  const LINE = '● 10月20日（火）～10月21日（水）は運休します'
 
   it('今日以降の日を全便運休にし、通知メールの表と確認する点に載せる（警告は出さない）', () => {
     const planned = plan({ closureLines: [LINE], today: TODAY })
@@ -273,7 +275,7 @@ describe('規則で確定した行', () => {
       closureNotes: planned.closureNotes.map((n) => ({ line: n.line, via: '規則', closedDates: n.closedDates })),
     })
     expect(report).toContain('### 全便運休にした日（運休の注記）')
-    expect(report).toContain('| 2026-10-20, 2026-10-21 | ● 10月20日（火）、10月21日（水）は運休します | 規則 |')
+    expect(report).toContain('| 2026-10-20, 2026-10-21 | ● 10月20日（火）～10月21日（水）は運休します | 規則 |')
     expect(report).toContain('全便運休にした日（運休の注記）が、掲載ページの注記と合っているか')
   })
 
@@ -359,7 +361,7 @@ describe('規則で確定した行', () => {
   it('注記が要確認に変わったときも外し、外したことと要確認の両方を知らせる', () => {
     const first = plan({ closureLines: [LINE], today: TODAY })
     const changed = plan({
-      closureLines: ['● 10月20日（火）、10月21日（水）は一部の便が運休します'],
+      closureLines: ['● 10月20日（火）～10月21日（水）は一部の便が運休します'],
       today: TODAY,
       state: first.nextState,
       liveOverrides: first.calendar.nextOverrides,
