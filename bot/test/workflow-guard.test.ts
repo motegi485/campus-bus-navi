@@ -8,6 +8,9 @@
  * - 全ワークフローの action の SHA 固定と checkout の persist-credentials: false
  * - permissions・Guard ref・push の ref 条件・timeout と runDeadlineMs の対応
  * - Validate data のステップと、rebase 後の verify_tree での検証器の再実行
+ * - 全ワークフローの setup-node が .node-version を読むこと、ci.yml の権限（contents: read だけ）と秘密情報の不参照
+ * - Detect diff の後始末の判定（grep -vE の正規表現を取り出し、git status --porcelain の行に当てる）
+ * - どのワークフローも pull_request_target を使わないこと
  */
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
@@ -306,6 +309,10 @@ describe('.github/workflows の全ワークフロー: action の固定と checko
     expect(text).not.toMatch(/^\s*node-version:/m)
   })
 
+  it.each(files)('%s: pull_request_target を使わない（外部の PR に書込み権限と秘密情報を渡さない）', (file) => {
+    expect(read(file)).not.toMatch(/pull_request_target/)
+  })
+
   it.each(files)('%s: uses の action はすべて full commit SHA で固定し、版をコメントで添える', (file) => {
     const uses = [...read(file).matchAll(/^\s*(?:-\s+)?uses:\s*(.+)$/gm)].map((m) => m[1]!.trim())
     expect(uses.length).toBeGreaterThan(0)
@@ -342,7 +349,39 @@ describe('ci.yml: 検査だけの権限', () => {
   })
 })
 
+/**
+ * Detect diff の `grep -vE '<ERE>'` から正規表現を抜き出して RegExp にする。
+ * 使ってよい構文は ^ $ ( | ) \. [0-9] {n} と英数字・空白・/ _ だけに限る
+ * （ERE と JS で意味が変わる書き方 — 後方参照・\d・\s・文字クラスの [: :] など — が入ったら失敗させる）
+ */
+function loadCleanupRe(): RegExp {
+  const step = stepBlock('Detect diff', withoutComments(yml))
+  const m = step.match(/non_cleanup_data=\$\(printf '%s\\n' "\$data_status" \| grep -vE '([^']+)' \|\| true\)/)
+  if (!m) throw new Error('Detect diff の grep -vE が見つかりません')
+  const ere = m[1]!
+  expect(ere, ere).toMatch(/^(?:[\w /^$()|]|\\\.|\[0-9\]|\{\d+\})+$/)
+  return new RegExp(ere)
+}
+
 describe('timetable-sync.yml: 過去日の後始末だけの回は更新メールを送らない', () => {
+  it.each([
+    ' M public/data/calendar_rules.json',
+    ' D public/data/timetables/timetable_event_20261212.json',
+  ])('後始末とみなす行 %j は grep -v で除かれる', (line) => {
+    expect(loadCleanupRe().test(line)).toBe(true)
+  })
+
+  it.each([
+    '?? public/data/timetables/timetable_event_20261225.json',
+    ' M public/data/timetables/timetable_event_20261212.json',
+    ' D public/data/calendar_rules.json',
+    'D  public/data/timetables/timetable_event_20261212.json',
+    ' M public/data/timetables/timetable_weekday.json',
+    ' D public/data/timetables/timetable_special.json',
+  ])('通知に倒す行 %j は残る', (line) => {
+    expect(loadCleanupRe().test(line)).toBe(false)
+  })
+
   it('Detect diff は calendar_rules.json の変更と event ファイルの削除だけを後始末の差分とみなす', () => {
     const step = stepBlock('Detect diff', withoutComments(yml))
     expect(step).toContain(

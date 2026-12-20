@@ -10,6 +10,7 @@ import { applySpecials, buildPlan, reconcileEvents, type PlanInput } from '../sr
 import { detectChanges, type ChangeDecision } from '../src/detectChanges.js'
 import { CONFIG } from '../src/config.js'
 import { eachDate } from '../src/time.js'
+import { isPastCleanupOnly } from '../src/calendar.js'
 import type {
   ClassifiedLink,
   Intermediate,
@@ -1757,5 +1758,47 @@ describe('猶予で残す日のファイルと複製元（removed_dates）', () 
       files: DATES.map((d) => `${idOf(d)}.json`),
     })
     expect(planned.calendar.deletions).toEqual([])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// イベントの翌日の後始末だけの回（更新メールを送らない判定 isPastCleanupOnly）を、buildPlan の実際の計画で固定する
+// ---------------------------------------------------------------------------
+
+describe('イベントの翌日の計画は、過去日の後始末だけになる（isPastCleanupOnly）', () => {
+  const cleanupOnly = (planned: ReturnType<typeof runOct>) =>
+    isPastCleanupOnly(planned.calendar.changes, planned.filePlans, OCT_TODAY)
+
+  it('A: 1 日だけのイベントの翌日で、掲示も消えた', () => {
+    const base = withManagedEvents(
+      { version: 1, events: { '2026-10-02': octEventEntry(KOUKAI_URL, ['2026-10-02'], '公開講座') } },
+      ['2026-10-02'],
+    )
+    const planned = runOct({ ...base, presentUrls: new Set(), files: [`${idOf('2026-10-02')}.json`] })
+    expect(planned.filePlans.map((p) => [p.op, p.fileName])).toEqual([['delete', 'timetable_event_20261002.json']])
+    expect(planned.calendar.changes.filter((c) => c.op !== 'skip').map((c) => [c.op, c.date])).toEqual([['remove', '2026-10-02']])
+    expect(cleanupOnly(planned)).toBe(true)
+  })
+
+  it('B: 複数日のイベントの途中の日で、画像が同じ（掲示は残る）', async () => {
+    const dates = ['2026-10-02', '2026-10-04']
+    const base = withManagedEvents({ version: 1, events: { '2026-10-02': octEventEntry(KOUKAI_URL, dates, '公開講座') } }, dates)
+    // state は今日の日付で内容確認済みなので、detectChanges は通信しない
+    const detected = await detectChanges([octEventLink(KOUKAI_URL, dates, '公開講座')], base.state, OCT_TODAY)
+    const planned = runOct({ ...base, decisions: detected.decisions, presentUrls: new Set([KOUKAI_URL]), files: dates.map((d) => `${idOf(d)}.json`) })
+    expect(planned.filePlans.map((p) => [p.op, p.fileName])).toEqual([['delete', 'timetable_event_20261002.json']])
+    expect(planned.calendar.changes.filter((c) => c.op !== 'skip').map((c) => [c.op, c.date])).toEqual([['remove', '2026-10-02']])
+    expect(planned.calendar.nextOverrides['2026-10-04']).toBe(idOf('2026-10-04'))
+    expect(cleanupOnly(planned)).toBe(true)
+  })
+
+  it('（対照）今日以降の日が増えた回は後始末だけにならない', async () => {
+    const dates = ['2026-10-02', '2026-10-04']
+    const base = withManagedEvents({ version: 1, events: { '2026-10-02': octEventEntry(KOUKAI_URL, dates, '公開講座') } }, dates)
+    const link = octEventLink(KOUKAI_URL, [...dates, '2026-10-05'], '公開講座')
+    const detected = await detectChanges([link], base.state, OCT_TODAY)
+    const planned = runOct({ ...base, decisions: detected.decisions, presentUrls: new Set([KOUKAI_URL]), files: dates.map((d) => `${idOf(d)}.json`) })
+    expect(planned.filePlans).toContainEqual(expect.objectContaining({ op: 'create', fileName: 'timetable_event_20261005.json' }))
+    expect(cleanupOnly(planned)).toBe(false)
   })
 })
