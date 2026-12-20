@@ -17,8 +17,8 @@ VAPID_SUBJECT = "https://campus-bus-navi.pages.dev/"
 VAPID_PUBLIC_KEY = "BLRMuFokCo7G7eGZDlcNt_juDny8UYxxASkVOspnYxcEy0FUGrKnKWpGIBxL32OLtSRvp7b0QtlRXwky0e0lHkY"
 # API のレート制限（Durable Object で数える）。正の整数の 10 進文字列以外は設定不正として 503 になる。
 # IP ごとの上限（件/60 秒、分の境界に揃えた固定窓）。IP を共有する学内・携帯回線を考慮した暫定値
-API_RATE_LIMIT_PER_MINUTE = "600"
-API_MUTATION_RATE_LIMIT_PER_MINUTE = "300"
+API_RATE_LIMIT_PER_MINUTE = "300"
+API_MUTATION_RATE_LIMIT_PER_MINUTE = "30"
 # 全利用者を合わせた変更系の上限（件/UTC 日 = JST 9:00 リセット）。解除の 2 経路は数えない。
 # 最悪 1 要求約 73 行 × 1,300 ≒ 9.5 万行で、D1 の書込み枠に収まる
 API_MUTATION_DAILY_LIMIT = "1300"
