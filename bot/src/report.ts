@@ -32,6 +32,16 @@ export interface ReportInput {
   failedVacations?: FailedVacationSummary[]
   /** 学年暦の取り込み内容が変わった年度（FR-13【v1.19】） */
   academicReports?: AcademicReportSummary[]
+  /** 運休の注記と、Bot が全便運休にした日（FR-2 の 7【v1.33】） */
+  closureNotes?: ClosureNoteSummary[]
+}
+
+/** plan.ts の ClosureNoteResult のうち、レポートに使う部分 */
+export interface ClosureNoteSummary {
+  line: string
+  /** 通知メールの「読み方」（closureNotes.ts の CLOSURE_VIA_LABEL） */
+  via?: string
+  closedDates: string[]
 }
 
 /** plan.ts の AcademicReport のうち、レポートに使う部分 */
@@ -246,6 +256,29 @@ export function departureSection(files: FilePlan[]): string[] {
 }
 
 /**
+ * 運休の注記から全便運休にした日（FR-2 の 7【v1.33】）。人の事前確認なしに「本日の運行はありません」になるので、
+ * 日付と元の文を並べて、掲載ページと突き合わせられる形で出す。元の文は掲載ページ由来なので escape する。
+ * 載せるのは、この実行で Bot の管理 override として全便運休になっている日がある注記だけ
+ */
+export function closureSection(notes: ClosureNoteSummary[]): string[] {
+  if (notes.length === 0) return []
+  const lines: string[] = ['### 全便運休にした日（運休の注記）']
+  lines.push(
+    '掲載ページの注記に運休と書いてあるため、アプリはその日「本日の運行はありません」と表示します。' +
+      '誤りなら、calendar\\_rules.json のその日を正しい時刻表の ID に書き換えてください' +
+      '（revert だけでは翌日の実行でまた運休になります。削除すると、その日は祝日や長期休暇の日でも曜日の既定のダイヤになります）。',
+  )
+  lines.push('')
+  lines.push('| 日付 | 注記 | 読み方 |')
+  lines.push('|---|---|---|')
+  for (const note of notes) {
+    lines.push(`| ${cell(note.closedDates.join(', '))} | ${cell(note.line)} | ${cell(note.via ?? '-')} |`)
+  }
+  lines.push('')
+  return lines
+}
+
+/**
  * 学年暦から読み取った日と、その扱い（FR-13【v1.19】）。
  * 予約は数か月先の日に及び、人の事前確認なしに反映されるので、読み取った全日を PDF と並べて確かめられる形で出す。
  * 備考・URL は PDF・掲載ページ由来なので escape する。
@@ -364,6 +397,9 @@ export function buildReport(input: ReportInput): string {
     lines.push('')
   }
 
+  const closed = (input.closureNotes ?? []).filter((note) => note.closedDates.length > 0)
+  lines.push(...closureSection(closed))
+
   lines.push(...academicSection(input.academicReports ?? []))
 
   // 自動適用では PR の diff が存在しないため、時刻そのものをここに出す
@@ -419,6 +455,11 @@ export function buildReport(input: ReportInput): string {
   }
   if (specialFailed.length > 0) {
     lines.push('- [ ] 特別ダイヤにした日（取り込み失敗）の元画像。手で時刻表を作る場合は手動 override で置き換えられる')
+  }
+  if (closed.length > 0) {
+    lines.push(
+      '- [ ] 全便運休にした日（運休の注記）が、掲載ページの注記と合っているか（違えば calendar\\_rules.json のその日を正しい時刻表の ID に書き換える）',
+    )
   }
   if ((input.academicReports ?? []).length > 0) {
     lines.push('- [ ] 学年暦から予約した授業日が、学年暦 PDF の曜日調整日・授業予備日と合っているか')
@@ -481,6 +522,9 @@ export function rollbackSection(): string[] {
     '   イベント（`events.<日付>`）は、時刻表ファイルが残っている間はキーを消しても読み直されない',
     '   （人が置いたファイルとみなされ、手動 override が無ければその日は特別ダイヤになり、毎日 warn が届く）。',
     '   イベントの誤りは時刻表ファイルを手で直す。',
+    '4. 運休の注記から全便運休（`timetable_closed`）にした日は、毎回掲載ページの注記から求め直すので、revert しても',
+    '   翌日の実行でまた運休になる。誤りなら `calendar_rules.json` のその日を正しい時刻表の ID に書き換える',
+    '   （手動の値として扱われ、Bot は以後その日を変えない）。',
     '',
   ]
 }

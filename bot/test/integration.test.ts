@@ -69,8 +69,10 @@ const baselineRead = (fileName: string) =>
 const baselineExists = (fileName: string) =>
   fileName in BASELINE || fileName === 'timetable_closed.json' || fileName === 'timetable_special.json'
 
-function runPipeline(state: State = { version: 1 }) {
-  const classified = classifyLinks(extractLinks(read('page_snapshot_20260801.html')).links, TODAY)
+/** withClosures: 運休の注記の候補（FR-2 の 7【v1.33】）も buildPlan に渡す。既存のテストは渡さない形のまま固定する */
+function runPipeline(state: State = { version: 1 }, withClosures = false) {
+  const extracted = extractLinks(read('page_snapshot_20260801.html'), undefined, TODAY)
+  const classified = classifyLinks(extracted.links, TODAY)
   const decisions = decisionsFor(classified)
   const intermediates = new Map<string, Intermediate>()
   for (const decision of decisions) {
@@ -89,9 +91,43 @@ function runPipeline(state: State = { version: 1 }) {
     runAt: RUN_AT,
     readTimetable: baselineRead,
     timetableExists: baselineExists,
+    ...(withClosures ? { closureLines: extracted.closureLines } : {}),
   })
   return { classified, decisions, planned }
 }
+
+describe('統合: 2026-08-01 のお盆の運休の注記（FR-2 の 7【v1.33】）', () => {
+  const { planned } = runPipeline({ version: 1 }, true)
+
+  it('→ の補足行「8月13日（木）～8月15日（土） 運休」を規則で確定し、8/13〜15 を全便運休にする（人が置いた指定と同じ結果）', () => {
+    expect(planned.closureNotes).toEqual([
+      expect.objectContaining({
+        line: '→ 2026年 8月13日（木）～ 8月15日（土） 運休',
+        status: 'confirmed',
+        via: 'rule',
+        closedDates: ['2026-08-13', '2026-08-14', '2026-08-15'],
+      }),
+    ])
+    const o = planned.calendar.nextOverrides
+    expect(['2026-08-12', '2026-08-13', '2026-08-14', '2026-08-15', '2026-08-16'].map((d) => o[d])).toEqual([
+      'timetable_special',
+      'timetable_closed',
+      'timetable_closed',
+      'timetable_closed',
+      'timetable_special',
+    ])
+    expect(planned.warnings.filter((w) => w.code.startsWith('closure_note_'))).toEqual([])
+  })
+
+  it('運休の注記のほかは、渡さないときと同じ', () => {
+    const without = runPipeline().planned
+    const strip = (overrides: Record<string, string>) =>
+      Object.fromEntries(Object.entries(overrides).filter(([d]) => !['2026-08-13', '2026-08-14', '2026-08-15'].includes(d)))
+    expect(strip(planned.calendar.nextOverrides)).toEqual(strip(without.calendar.nextOverrides))
+    expect(planned.filePlans).toEqual(without.filePlans)
+    expect(planned.warnings.map((w) => w.code)).toEqual(without.warnings.map((w) => w.code))
+  })
+})
 
 describe('統合: 2026-08-01 のライブ状態を実走したらどうなるか', () => {
   const { planned } = runPipeline()

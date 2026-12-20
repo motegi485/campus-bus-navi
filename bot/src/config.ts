@@ -179,6 +179,23 @@ export const CONFIG = {
    * 塗り潰すのを防ぐ。超えたら張らずに警告する（special_range_too_long / vacation_period_too_long）
    */
   periodMaxRangeDays: 92,
+  /**
+   * 全便運休ダイヤの ID（手動運用の待機ファイル）。
+   * 【v1.33】Bot はファイルを書かないが、掲載ページの運休の注記（FR-2 の 7）から override で参照する。
+   */
+  closedTimetableId: 'timetable_closed',
+  /** 運休の注記の候補にする語（FR-2 の 7【v1.33】）。この語を含み、日付のある、リンクの無い行が候補 */
+  closureKeyword: '運休',
+  /**
+   * 運休の注記から自動で全便運休にする日数の上限（両端を含む。1 行の合計）。2026-12-20 ユーザー決定。
+   * 実例は年末年始 7 日・お盆 3 日。超える注記は誤読を疑い、要確認（warn）にして人が入れる
+   */
+  closureMaxDays: 14,
+  /**
+   * 運休の注記を自動にしない語（一部の便・条件つき・時刻つき・予定の告知）。「全便」の「便」は除いてから当てる。
+   * 「時」は「臨時運休」に当たるので、数字の後の「時」だけにする
+   */
+  closureExcludePattern: /便|一部|のみ|除く|場合|予定|可能性|見込|発|着|以降|以前|午前|午後|\d\s*時|[:：]|往路|復路|方面|変更|未定/,
   /** 1 掲示あたりのイベント適用日の上限。超えたら日付の誤読を疑い needs_review（特別ダイヤも張らない） */
   eventMaxDatesPerLink: 10,
   /** イベント適用日の、今日からの上限日数。超える日を含む掲示は needs_review（近づけば翌日以降に自動で取り込む） */
@@ -292,7 +309,7 @@ export const CONFIG = {
 
   protectedFiles: [
     // §7.4。書込/削除はホワイトリスト方式（files.ts）が正であり、これは追加の明示ガード。
-    'timetable_closed.json', // 全便運休ダイヤ（手動運用）。Bot は読み書き・削除しない
+    'timetable_closed.json', // 全便運休ダイヤ（手動運用）。Bot は書かず、運休の注記から override で参照するだけ【v1.33】
     'timetable_special.json', // 特別ダイヤ（手動運用）。Bot は override から参照するだけで書かない
   ] as string[],
 

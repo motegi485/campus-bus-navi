@@ -834,7 +834,7 @@ describe('取り込めなかった長期休暇の特別ダイヤ（v1.26）', ()
     expect(planned.calendar.nextOverrides['2026-08-20']).toBe('timetable_weekday')
     const warning = planned.warnings.find((w) => w.code === 'vacation_failed_special')!
     expect(warning.message).toContain('今日以降 7 日のうち 6 日を特別ダイヤにしました')
-    expect(warning.message).toContain('残りの 1 日は、イベント・手動 override・人が削除した日付のため')
+    expect(warning.message).toContain('残りの 1 日は、運休の注記・イベント・手動 override・人が削除した日付のため')
   })
 
   it('全日が手動 override なら warn にせず info で残す', () => {

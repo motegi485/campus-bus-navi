@@ -38,6 +38,21 @@ const NOTE_LINE_RE = /^[→⇒※]/
 /** 見出しまで遡る行数の上限（日付行の数）。これを超える掲示はまとめない */
 const MAX_GROUP_LINES = 5
 
+/**
+ * 運休の注記の候補に使う、緩い月日の形（FR-2 の 7【v1.33】）。「日」が抜けた「1月3（日）」や「12/28」も拾う。
+ * 候補を見つけるためだけに使い、時刻表リンクの行の日付の読み方（dateRe）は変えない
+ */
+const LOOSE_MONTH_DAY_RE = /\d{1,2}\s*[月/]\s*\d{1,2}/
+
+/**
+ * 運休の注記の候補か（FR-2 の 7【v1.33】）。「運休」を含み、緩い形の月日がある行。
+ * 過去の日付だけの行も候補にする（「日」の抜けで終わりの日を読めない注記が、期間の途中で候補から落ちないため）。
+ * 自動で運休にするかの判定は closureNotes.ts が行う
+ */
+export function isClosureCandidate(normalized: string): boolean {
+  return normalized.includes(CONFIG.closureKeyword) && LOOSE_MONTH_DAY_RE.test(normalized)
+}
+
 // ---------------------------------------------------------------------------
 // 正規化
 // ---------------------------------------------------------------------------
@@ -192,6 +207,9 @@ function groupWithPrecedingLines(
     if (!line || line.hasAnchor) return null
     const normalized = normalizeLineText(line.text)
     if (normalized === '' || NOTE_LINE_RE.test(normalized)) return null
+    // 運休の告知（「2026年10月3日（土） 臨時運休」など。記号の有無を問わない）は別の告知。
+    // 取り込むと運休日にイベントダイヤを張る（下の日付入りの ● 行と同じ理由。v1.33）
+    if (normalized.includes(CONFIG.closureKeyword)) return null
     if (BULLET_RE.test(normalized)) {
       // 見出しは行事名の行。日付入りの ● 行（「● 10月20日（火）は運休します」等）は
       // 別の告知とみなし、その日付を取り込まない（運休日にイベントダイヤを張る事故の防止）
@@ -232,16 +250,25 @@ function futureDatesInLine(normalized: string, today: string): string[] {
  * 掲示に残り続けると、毎日 warn になって「⚠ 要確認」メールが届き続けるため。
  * 同じブロックに対象アンカーが複数あるブロックは <br> ごとに見る（各リンクは自分の区間しか
  * 使わないので、リンクの無い区間の日付は取りこぼしの疑いがある）。
+ *
+ * 【v1.33】同じ走査で、運休の注記の候補（isClosureCandidate）も集める。記号（●・→・※・なし）を問わない。
+ * 候補になった行は possible_missed_dates にしない（同じ行が 2 つの警告になるのを避ける。
+ * 運休の注記の判定と警告は closureNotes.ts と plan.ts が行う）
  */
 function findUnusedDateLines(
   $: cheerio.CheerioAPI,
   usedNodes: Set<AnyNode>,
   multiAnchorBlocks: Set<AnyNode>,
   today: string,
-): string[] {
+): { unused: string[]; closureLines: string[] } {
   const unused: string[] = []
+  const closureLines: string[] = []
   const check = (text: string): void => {
     const normalized = normalizeLineText(text)
+    if (isClosureCandidate(normalized)) {
+      if (!closureLines.includes(normalized)) closureLines.push(normalized)
+      return
+    }
     if (futureDatesInLine(normalized, today).length > 0) unused.push(normalized)
   }
 
@@ -262,12 +289,17 @@ function findUnusedDateLines(
       check(line.text)
     }
   }
-  return unused
+  return { unused, closureLines }
 }
 
 export interface ExtractResult {
   links: LinkInfo[]
   warnings: Warning[]
+  /**
+   * 運休の注記の候補（正規化した行。ページ上の順、重複なし。FR-2 の 7【v1.33】）。
+   * アンカーを含まない行だけ。自動で全便運休にするかは closureNotes.ts が決める
+   */
+  closureLines: string[]
 }
 
 export function extractLinks(
@@ -372,8 +404,9 @@ export function extractLinks(
     }
   }
 
-  // FR-2 の 6(c): 日付が書いてあるのに、どのリンクにも使われなかった行
-  for (const line of [...duplicateLinkLines, ...findUnusedDateLines($, usedNodes, multiAnchorBlocks, today)]) {
+  // FR-2 の 6(c): 日付が書いてあるのに、どのリンクにも使われなかった行（運休の注記の候補は除く。v1.33）
+  const scanned = findUnusedDateLines($, usedNodes, multiAnchorBlocks, today)
+  for (const line of [...duplicateLinkLines, ...scanned.unused]) {
     warnings.push({
       level: 'warn',
       code: 'possible_missed_dates',
@@ -402,17 +435,54 @@ export function extractLinks(
     )
   }
 
-  return { links, warnings }
+  return { links, warnings, closureLines: scanned.closureLines }
 }
 
 // ---------------------------------------------------------------------------
 // FR-3: 日付解析
 // ---------------------------------------------------------------------------
 
-interface RawDate {
+export interface RawDate {
   year?: number
   month: number
   day: number
+}
+
+/** findDateMatches の 1 件。日付の直後の曜日の括弧と、行の中の位置も持つ */
+export interface RawDateMatch extends RawDate {
+  /**
+   * 直後の曜日の括弧の中の曜日の字（「（月・祝）」なら「月」）。括弧が無い・曜日の字が無い（「（祝）」）ときは undefined。
+   * 曜日の字が 2 つ以上ある（「（土・日）」）ときはつなげた文字列（「土日」）になり、どの曜日とも一致しない
+   */
+  weekday?: string
+  /** 日付（と直後の曜日の括弧）が行の中で占める範囲 */
+  index: number
+  length: number
+}
+
+/** 曜日の括弧の中の曜日の字（「（月・祝）」→「月」、「（土・日）」→「土日」、「（祝）」→ undefined） */
+export function weekdayInParen(paren: string): string | undefined {
+  const chars = paren.match(/[日月火水木金土]/g)
+  return chars ? chars.join('') : undefined
+}
+
+/** findRawDates と同じ日付の読み方（dateRe）で、直後の曜日の括弧と位置も返す（運休の注記の判定用。v1.33） */
+export function findDateMatches(normalized: string): RawDateMatch[] {
+  const re = new RegExp(`${dateRe().source}(?:\\s*([（(][日月火水木金土祝・\\s]+[）)]))?`, 'g')
+  const out: RawDateMatch[] = []
+  let m: RegExpExecArray | null
+  while ((m = re.exec(normalized)) !== null) {
+    const weekday = m[4] ? weekdayInParen(m[4]) : undefined
+    out.push({
+      ...(m[1] ? { year: Number(m[1]) } : {}),
+      month: Number(m[2]),
+      day: Number(m[3]),
+      ...(weekday ? { weekday } : {}),
+      index: m.index,
+      length: m[0].length,
+    })
+  }
+  return out
 }
 
 export function findRawDates(normalized: string): RawDate[] {

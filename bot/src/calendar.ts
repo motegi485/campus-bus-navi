@@ -1,6 +1,7 @@
 /**
  * FR-9: calendar_rules.overrides の再構築（中核アルゴリズム）。
- * 優先順位: 手動 > 特別ダイヤ（読めない掲示・取り込めなかったイベント日）> イベント
+ * 優先順位: 手動 > 運休の注記（全便運休。FR-2 の 7【v1.33】）
+ *          > 特別ダイヤ（読めない掲示・取り込めなかったイベント日）> イベント
  *          > 長期休暇（取り込めなかった季節は、掲示の期間を特別ダイヤにする。【v1.26】）
  *          > 学年暦の授業日（土日・祝日の授業日。FR-13【v1.19】）> 祝日(baseline) > default_rules
  *
@@ -45,6 +46,12 @@ export interface CalendarInput {
    * 期間のまま渡す（張れる期間かどうかの検査を、記録の期間と同じ場所で行うため）。
    */
   failedVacations?: Partial<Record<Season, { start: string; end?: string }>>
+  /**
+   * 掲載ページの運休の注記から全便運休にする日（FR-2 の 7・FR-9 の 3-0【v1.33】）。
+   * 手動の次に強い段で timetable_closed にする（カテゴリ closed）。イベントの日と重なる日は plan.ts が外してから渡す。
+   * state には持たず、毎回ページから求め直す
+   */
+  closureDates?: string[]
   /** 書き込み後に {id}.json が存在するか */
   timetableExists: (id: string) => boolean
 }
@@ -67,14 +74,21 @@ export interface CalendarResult {
 }
 
 /** 管理カテゴリ（state.managed_overrides のキー）。優先順位の高い順 */
-export const MANAGED_CATEGORIES = ['special', 'event', 'vacation', 'academic', 'holiday'] as const
+export const MANAGED_CATEGORIES = ['closed', 'special', 'event', 'vacation', 'academic', 'holiday'] as const
 export type ManagedCategory = (typeof MANAGED_CATEGORIES)[number]
 
 // キーは MANAGED_CATEGORIES と揃える
-const emptyManaged = (): ManagedOverrides => ({ special: {}, event: {}, vacation: {}, academic: {}, holiday: {} })
+const emptyManaged = (): ManagedOverrides => ({
+  closed: {},
+  special: {},
+  event: {},
+  vacation: {},
+  academic: {},
+  holiday: {},
+})
 
 function flatten(managed: ManagedOverrides): Record<string, string> {
-  // special・academic は後から追加したフィールドなので、旧 state.json を読んだときは undefined になりうる
+  // closed・special・academic は後から追加したフィールドなので、旧 state.json を読んだときは undefined になりうる
   return Object.assign({}, ...MANAGED_CATEGORIES.map((cat) => managed[cat] ?? {}))
 }
 
@@ -244,7 +258,14 @@ export function calculateOverrides(input: CalendarInput): CalendarResult {
     category[date] = cat
   }
 
-  // 3a. 特別ダイヤ（最優先）。読めなかった掲示が指す期間には誤った時刻を出さない
+  // 3-0. 運休の注記（FR-2 の 7【v1.33】）。掲載ページにはっきり「運休」と書いてある日は、手動の次に強い。
+  // 特別ダイヤ・長期休暇より上に置くのは、お盆（8/8〜16 の読めない掲示のうち 8/13〜15 が運休）や、
+  // 長期休暇の期間に含まれる年末年始で、人が置いてきた指定と同じ結果にするため
+  for (const date of input.closureDates ?? []) {
+    put(date, CONFIG.closedTimetableId, 'closed')
+  }
+
+  // 3a. 特別ダイヤ。読めなかった掲示が指す期間には誤った時刻を出さない
   for (const entry of Object.values(input.state.specials ?? {})) {
     for (const date of eachDate(entry.period.start, entry.period.end)) {
       put(date, CONFIG.specialTimetableId, 'special')
@@ -369,6 +390,25 @@ export function calculateOverrides(input: CalendarInput): CalendarResult {
       delete D[date]
       delete category[date]
     }
+  }
+
+  // 運休の注記から張っていた今日以降の全便運休が外れた（注記がページから消えた・日付や書き方が変わった・
+  // 要確認になった）。運休を外すと通常の時刻が出るので、人の確認を求める（FR-2 の 7【v1.33】。
+  // 期間の途中で注記が消えても運休を残す案は採らない: 2026-12-20 ユーザー決定）。
+  // 人が消した・書き換えた日は 1) の警告が出ているので数えない（survivingManaged だけを見る）
+  const removedClosures = Object.keys(prevManaged.closed ?? {})
+    .filter((date) => !isBefore(date, today) && survivingManaged[date] === CONFIG.closedTimetableId)
+    .filter((date) => category[date] !== 'closed')
+    .sort()
+  if (removedClosures.length > 0) {
+    warnings.push({
+      level: 'warn',
+      code: 'closure_note_removed',
+      message:
+        `運休の注記から全便運休にしていた ${removedClosures.join(', ')} を、運休の指定から外しました` +
+        '（掲載ページの注記が消えたか、日付・書き方が変わったか、自動では決められなくなった可能性があります）。' +
+        'その日は通常の時刻が出ます。運休のままにするなら、calendar_rules.json の overrides に timetable_closed を手動で指定してください。',
+    })
   }
 
   // SHOULD（情報）: 手動キーの参照先が存在しない場合は列挙のみ（修正・削除はしない）

@@ -212,6 +212,52 @@ describe('追加: extractLinks(page_snapshot_20261003.html) — 複数行に分�
 })
 
 // ---------------------------------------------------------------------------
+// 追加: 運休の注記の候補（FR-2 の 7【v1.33】）
+// ---------------------------------------------------------------------------
+
+describe('追加: 運休の注記の候補（closureLines）', () => {
+  it('page_snapshot_20261220.html: 年末年始の ※ 行（「1月3（日）」の「日」が抜けた実物）を候補にし、リンクと警告は変えない', () => {
+    const today = '2026-12-20'
+    const { links, warnings, closureLines } = extractLinks(readFixture('page_snapshot_20261220.html'), undefined, today)
+    expect(closureLines).toEqual(['※年末年始 2026年12月28日（月）～2027年1月3（日）は運休します。'])
+    const c = classifyLinks(links, today)
+    expect(c.map((x) => `${x.kind}:${x.start}:${x.end ?? ''}`)).toEqual([
+      'regular:2026-09-24:',
+      'vacation:2026-12-22:2026-12-27',
+    ])
+    expect(warnings).toEqual([])
+  })
+
+  it.each([
+    ['page_snapshot.html', '2026-04-01', []],
+    ['page_snapshot_20260801.html', TODAY, ['→ 2026年 8月13日（木）～ 8月15日（土） 運休']],
+    ['page_snapshot_20261003.html', '2026-10-03', []],
+  ])('%s: 運休の行だけが候補になり、警告は増えない', (name, today, expected) => {
+    const { warnings, closureLines } = extractLinks(readFixture(name), undefined, today)
+    expect(closureLines).toEqual(expected)
+    expect(warnings).toEqual([])
+  })
+
+  it('運休の行（記号なし）でまとめを止め、運休日をイベントの適用日に取り込まない', () => {
+    const html = box(`<p>● 公開講座</p><p>2026年10月3日（土） 臨時運休</p><p>10月10日（土） ${anchor('a')}</p>`)
+    const { links, closureLines } = extractLinks(html, undefined, TODAY_OCT)
+    expect(links[0]!.ownLineText).toBeUndefined()
+    expect(classifyLinks(links, TODAY_OCT)[0]!.dates).toEqual(['2026-10-10'])
+    expect(closureLines).toEqual(['2026年10月3日（土） 臨時運休'])
+  })
+
+  it('リンクのある行・日付の無い運休の行は候補にしない', () => {
+    const html = box(`<p>● 2026年10月10日（土） 運休日の時刻表 ${anchor('a')}</p><p>台風の際は運休することがあります</p>`)
+    expect(extractLinks(html, undefined, TODAY_OCT).closureLines).toEqual([])
+  })
+
+  it('対象アンカーが複数ある <p> では、リンクの無い <br> 区間の運休の行を候補にする', () => {
+    const html = box(`<p>10月10日（土） ${anchor('a')}<br>※ 10月17日（土）は運休<br>10月31日（土） ${anchor('b')}</p>`)
+    expect(extractLinks(html, undefined, TODAY_OCT).closureLines).toEqual(['※ 10月17日（土）は運休'])
+  })
+})
+
+// ---------------------------------------------------------------------------
 // 追加: 複数行まとめの境界（最小 HTML）
 // ---------------------------------------------------------------------------
 
@@ -491,29 +537,30 @@ const missedDates = (html: string, today: string) =>
 describe('追加: 修正 1(a) — 日付入りの見出し記号の行はまとめない', () => {
   // 「● 10月20日（火）は運休します」は別の告知。次の見出し無しリンク行に取り込むと、
   // 運休日にイベントダイヤを張る事故になる
-  it('日付入り ● 行の直後の見出し無しリンク行はまとめず、● 行は possible_missed_dates になる', () => {
+  // 【v1.33】運休の行は possible_missed_dates ではなく、運休の注記の候補（closureLines）になる
+  it('日付入り ● 行の直後の見出し無しリンク行はまとめず、● 行は運休の注記の候補になる', () => {
     const html = box(`<p>● 10月20日（火）は運休します</p><p>2026年10月24日（土） ${anchor('a')}</p>`)
-    const { links, warnings } = extractLinks(html, undefined, TODAY_OCT)
+    const { links, warnings, closureLines } = extractLinks(html, undefined, TODAY_OCT)
     expect(links).toHaveLength(1)
     expect(links[0]!.ownLineText).toBeUndefined()
     expect(normalizeLineText(links[0]!.lineText)).toBe('2026年10月24日（土） 時刻表はコチラ')
     // 運休日 10/20 を適用日に取り込まない
     expect(classifyLinks(links, TODAY_OCT)[0]!.dates).toEqual(['2026-10-24'])
-    expect(warnings.map((w) => w.code)).toEqual(['possible_missed_dates'])
-    expect(warnings[0]!.message).toContain('「● 10月20日（火）は運休します」')
+    expect(warnings).toEqual([])
+    expect(closureLines).toEqual(['● 10月20日（火）は運休します'])
   })
 
-  it('日付入り ● 行とリンク行の間に日付行があってもまとめず、両方の行を警告する', () => {
+  it('日付入り ● 行とリンク行の間に日付行があってもまとめず、日付行を警告し、● 行は運休の注記の候補になる', () => {
     const html = box(
       `<p>● 2026年10月20日（火）は運休します</p><p>10月24日（土）</p><p>10月25日（日） ${anchor('a')}</p>`,
     )
-    const { links } = extractLinks(html, undefined, TODAY_OCT)
+    const { links, closureLines } = extractLinks(html, undefined, TODAY_OCT)
     expect(links[0]!.ownLineText).toBeUndefined()
     expect(classifyLinks(links, TODAY_OCT)[0]!.dates).toEqual(['2026-10-25'])
     const messages = missedDates(html, TODAY_OCT)
-    expect(messages).toHaveLength(2)
-    expect(messages[0]).toContain('「● 2026年10月20日（火）は運休します」')
-    expect(messages[1]).toContain('「10月24日（土）」')
+    expect(messages).toHaveLength(1)
+    expect(messages[0]).toContain('「10月24日（土）」')
+    expect(closureLines).toEqual(['● 2026年10月20日（火）は運休します'])
   })
 })
 
@@ -532,9 +579,11 @@ describe('追加: 修正 1(b) — ※ 注記行', () => {
     expect(messages.some((m) => m.includes('※'))).toBe(false)
   })
 
-  it('リンク行の後ろの ※ 行は、今日以降の日付を含んでも警告しない', () => {
+  it('リンク行の後ろの ※ 行は、今日以降の日付を含んでも警告しない（運休の行は運休の注記の候補になる）', () => {
     const html = box(`<p>● 2026年10月10日（土） 公開講座 ${anchor('a')}</p><p>※ 10月17日（土）は運休</p>`)
-    expect(extractLinks(html, undefined, TODAY_OCT).warnings).toEqual([])
+    const extracted = extractLinks(html, undefined, TODAY_OCT)
+    expect(extracted.warnings).toEqual([])
+    expect(extracted.closureLines).toEqual(['※ 10月17日（土）は運休'])
   })
 })
 
@@ -546,10 +595,11 @@ describe('追加: 修正 1(c) — possible_missed_dates は今日以降の日付
     expect(missedDates(pastNotice, TODAY_OCT)).toEqual([])
   })
 
-  it('同じ行でも、今日以降の日付を含む日に判定すれば警告する', () => {
-    const messages = missedDates(pastNotice, TODAY)
-    expect(messages).toHaveLength(1)
-    expect(messages[0]).toContain('「● 8月13日～8月15日 運休」')
+  it('【v1.33】運休の行は、今日以降の日付を含む日でも possible_missed_dates にせず、運休の注記の候補にする', () => {
+    expect(missedDates(pastNotice, TODAY)).toEqual([])
+    expect(extractLinks(pastNotice, undefined, TODAY).closureLines).toEqual(['● 8月13日～8月15日 運休'])
+    // 過去日だけの行も候補に残す（自動で運休にするかと、過ぎた注記かは closureNotes.ts が判定する）
+    expect(extractLinks(pastNotice, undefined, TODAY_OCT).closureLines).toEqual(['● 8月13日～8月15日 運休'])
   })
 
   it('過去と今日以降の日付を両方含む行は警告する', () => {
@@ -558,7 +608,7 @@ describe('追加: 修正 1(c) — possible_missed_dates は今日以降の日付
   })
 
   it('今日ちょうどの日付は「今日以降」に含めて警告する', () => {
-    const html = box(`<p>2026年10月3日（土） 臨時運休</p><p>&nbsp;</p><p>● 2026年10月10日（土） 公開講座 ${anchor('a')}</p>`)
+    const html = box(`<p>2026年10月3日（土） 公開講座</p><p>&nbsp;</p><p>● 2026年10月10日（土） 公開講座 ${anchor('a')}</p>`)
     expect(missedDates(html, TODAY_OCT)).toHaveLength(1)
     // 翌日に判定すれば過去日なので警告しない
     expect(missedDates(html, '2026-10-04')).toEqual([])

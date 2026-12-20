@@ -817,3 +817,131 @@ describe('取り込めなかった長期休暇の特別ダイヤ（failedVacatio
     expect(result.suppressed).toEqual({})
   })
 })
+
+// ---------------------------------------------------------------------------
+// FR-2 の 7・FR-9 の 3-0【v1.33】運休の注記
+// ---------------------------------------------------------------------------
+
+describe('運休の注記の全便運休（3-0）', () => {
+  /** お盆の実例: 8/8〜16 の読めない掲示（特別ダイヤ）、8/17〜 の夏季休業、8/23 のイベント、8/11 の山の日 */
+  const obonState: State = {
+    version: 1,
+    specials: {
+      '2026-08-08': {
+        url: 'u-obon',
+        line: '● 2026年 8月 8日（土）～ 8月16日（日）',
+        period: { start: '2026-08-08', end: '2026-08-16' },
+        reason: '読めない掲示',
+        processed_at: 'x',
+      },
+    },
+    vacations: {
+      summer: { url: 'u', sha256: 's', period: { start: '2026-08-17', end: '2026-09-23' }, derived: [], processed_at: 'x' },
+    },
+    events: {
+      '2026-08-23': {
+        url: 'u-oc',
+        sha256: 's',
+        label: 'OC',
+        dates: ['2026-08-23'],
+        derived: ['timetable_event_20260823'],
+        processed_at: 'x',
+      },
+    },
+  }
+
+  it('特別ダイヤ・イベント・長期休暇・祝日より上で timetable_closed（カテゴリ closed）にする', () => {
+    const result = run({
+      state: obonState,
+      closureDates: ['2026-08-11', '2026-08-13', '2026-08-14', '2026-08-15', '2026-08-20', '2026-08-23'],
+    })
+    for (const date of ['2026-08-11', '2026-08-13', '2026-08-14', '2026-08-15', '2026-08-20', '2026-08-23']) {
+      expect(result.nextOverrides[date], date).toBe('timetable_closed')
+      expect(result.managed.closed?.[date], date).toBe('timetable_closed')
+    }
+    // 運休の日以外は従来どおり
+    expect(result.nextOverrides['2026-08-12']).toBe('timetable_special')
+    expect(result.nextOverrides['2026-08-16']).toBe('timetable_special')
+    expect(result.nextOverrides['2026-08-21']).toBe('timetable_vacation_summer_weekday')
+    expect(result.managed.special['2026-08-13']).toBeUndefined()
+    expect(result.warnings.filter((w) => w.level === 'warn')).toEqual([])
+  })
+
+  it('手動の指定が勝つ（同じ値なら何も出さず、違う値なら info）', () => {
+    const result = run({
+      holidays: [],
+      liveOverrides: { '2026-08-13': 'timetable_closed', '2026-08-14': 'timetable_special' },
+      closureDates: ['2026-08-13', '2026-08-14'],
+    })
+    expect(result.nextOverrides['2026-08-13']).toBe('timetable_closed')
+    expect(result.nextOverrides['2026-08-14']).toBe('timetable_special')
+    expect(result.managed.closed).toEqual({})
+    expect(result.warnings.map((w) => `${w.level}:${w.code}`)).toEqual(['info:override_conflict_manual_wins'])
+    expect(result.changes.filter((c) => c.op !== 'skip')).toEqual([])
+  })
+
+  it('人が消した日（suppressed）は張らず、Bot が張った運休を人が消すと以後張らない', () => {
+    const first = run({ liveOverrides: {}, closureDates: ['2026-08-13', '2026-08-14'] })
+    const { '2026-08-13': _removed, ...rest } = first.nextOverrides
+    const second = run({ liveOverrides: rest, prevManaged: first.managed, closureDates: ['2026-08-13', '2026-08-14'] })
+    expect(second.nextOverrides['2026-08-13']).toBeUndefined()
+    expect(second.nextOverrides['2026-08-14']).toBe('timetable_closed')
+    expect(second.suppressed).toEqual({ '2026-08-13': 'timetable_closed' })
+    // 人の削除の警告だけ（注記が消えたとは言わない）
+    expect(second.warnings.map((w) => w.code)).toEqual(['managed_override_deleted'])
+    const third = run({
+      liveOverrides: second.nextOverrides,
+      prevManaged: second.managed,
+      prevSuppressed: second.suppressed,
+      closureDates: ['2026-08-13', '2026-08-14'],
+    })
+    expect(third.nextOverrides['2026-08-13']).toBeUndefined()
+    expect(third.warnings).toEqual([])
+  })
+
+  it('今日より前の日は張らず、前回張った過去の運休は剪定する（過去日の後始末だけなので通知しない）', () => {
+    const previous = run({ liveOverrides: {}, holidays: [], today: '2026-08-13', closureDates: ['2026-08-13', '2026-08-14'] })
+    const result = run({
+      liveOverrides: previous.nextOverrides,
+      prevManaged: previous.managed,
+      holidays: [],
+      today: '2026-08-15',
+      closureDates: ['2026-08-13', '2026-08-14'],
+    })
+    expect(result.nextOverrides).toEqual({})
+    expect(result.managed.closed).toEqual({})
+    expect(result.warnings).toEqual([])
+    expect(isPastCleanupOnly(result.changes, [], '2026-08-15')).toBe(true)
+  })
+
+  it('前回張った今日以降の運休が外れたら warn（closure_note_removed）。その日は下の段に戻る', () => {
+    const previous = run({ liveOverrides: {}, state: obonState, closureDates: ['2026-08-13', '2026-08-14', '2026-08-15'] })
+    const result = run({
+      liveOverrides: previous.nextOverrides,
+      prevManaged: previous.managed,
+      state: obonState,
+      today: '2026-08-14',
+      closureDates: [],
+    })
+    expect(result.nextOverrides['2026-08-14']).toBe('timetable_special')
+    expect(result.nextOverrides['2026-08-15']).toBe('timetable_special')
+    const removed = result.warnings.filter((w) => w.code === 'closure_note_removed')
+    expect(removed).toHaveLength(1)
+    expect(removed[0]!.level).toBe('warn')
+    // 過去の 8/13 は数えない
+    expect(removed[0]!.message).toContain('2026-08-14, 2026-08-15 を、運休の指定から外しました')
+    expect(result.changes).toContainEqual(expect.objectContaining({ date: '2026-08-14', op: 'add', id: 'timetable_special' }))
+  })
+
+  it('古い state（managed_overrides に closed が無い）を読み、closed を足して返す', () => {
+    const result = run({
+      liveOverrides: { '2026-08-11': 'timetable_holiday' },
+      prevManaged: { special: {}, event: {}, vacation: {}, holiday: { '2026-08-11': 'timetable_holiday' } },
+      closureDates: ['2026-08-11'],
+    })
+    expect(result.nextOverrides['2026-08-11']).toBe('timetable_closed')
+    expect(result.managed.closed).toEqual({ '2026-08-11': 'timetable_closed' })
+    expect(result.managed.holiday['2026-08-11']).toBeUndefined()
+    expect(Object.keys(result.managed)[0]).toBe('closed')
+  })
+})

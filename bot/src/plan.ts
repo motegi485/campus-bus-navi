@@ -17,6 +17,7 @@ import {
   MANAGED_CATEGORIES,
   type CalendarResult,
 } from './calendar.js'
+import { judgeClosureLines, type ClosureNote } from './closureNotes.js'
 import { CONFIG } from './config.js'
 import { pruneEvents, type ChangeDecision } from './detectChanges.js'
 import { readTimetable as readTimetableFromRepo, timetableExists as timetableExistsInRepo } from './files.js'
@@ -72,6 +73,19 @@ export interface PlanInput {
    * 省略すると前回の state.academic_calendars をそのまま使う（剪定も未取り込みの警告もしない）。
    */
   academic?: { results: AcademicResult[]; pageHealthy: boolean }
+  /**
+   * 運休の注記の候補の行（FR-2 の 7【v1.33】。extractLinks の closureLines）。
+   * 省略すると運休の注記を読まない（前回張った全便運休は外れ、closure_note_removed が出る）
+   */
+  closureLines?: string[]
+}
+
+/** 運休の注記 1 行の判定と、カレンダーでの結果（通知メール用。FR-2 の 7【v1.33】） */
+export interface ClosureNoteResult extends ClosureNote {
+  /** Bot が実際に全便運休（管理 override）にした今日以降の日。手動の指定・人の削除がある日は含まない */
+  closedDates: string[]
+  /** Bot が取り込んだイベントの日と重なったため、全便運休にしなかった今日以降の日 */
+  conflictDates: string[]
 }
 
 /** 学年暦の 1 日の扱い（通知メール用） */
@@ -138,6 +152,8 @@ export interface PlanOutput {
   failedVacations: FailedVacation[]
   /** 学年暦の取り込み内容が変わった年度（通知メールに予約した日として載せる） */
   academicReports: AcademicReport[]
+  /** 運休の注記（過ぎた注記を除く）。通知メールに全便運休にした日として載せる */
+  closureNotes: ClosureNoteResult[]
 }
 
 function counts(timetable: Timetable): { station: number; campus: number } {
@@ -561,6 +577,21 @@ export function buildPlan(input: PlanInput): PlanOutput {
     nextState = Object.keys(academic.calendars).length > 0 ? { ...rest, academic_calendars: academic.calendars } : rest
   }
 
+  // FR-2 の 7【v1.33】運休の注記。自動で全便運休にする日のうち、Bot が張るイベントの日と重なる日は張らない
+  // （リンク付きの掲示と注記が同じ日に食い違うのは、はっきり書いてある状態ではない。その日はイベントの段に任せ、要確認にする）。
+  // イベントの日は、今回の掲示の適用日と、state に残る（撤去の猶予中を含む）適用日
+  const eventDays = new Set<string>([
+    ...Object.values(nextState.events ?? {}).flatMap((entry) => entry.dates),
+    ...input.decisions.filter((d) => d.link.kind === 'event').flatMap((d) => d.link.dates ?? []),
+  ])
+  const closureNotes: ClosureNoteResult[] = judgeClosureLines(input.closureLines ?? [], input.today).map((note) => {
+    const future = note.dates.filter((date) => !isBefore(date, input.today))
+    return { ...note, closedDates: [], conflictDates: future.filter((date) => eventDays.has(date)) }
+  })
+  const closureDates = closureNotes.flatMap((note) =>
+    note.dates.filter((date) => !isBefore(date, input.today) && !note.conflictDates.includes(date)),
+  )
+
   const calendar = calculateOverrides({
     liveOverrides: input.liveOverrides,
     ...(input.state.managed_overrides ? { prevManaged: input.state.managed_overrides } : {}),
@@ -571,9 +602,41 @@ export function buildPlan(input: PlanInput): PlanOutput {
     retiredEventIds,
     failedEventDates: [...failedEvents.flatMap((f) => f.dates), ...manualSpecialDates],
     failedVacations: failedVacationPeriods,
+    closureDates,
     timetableExists: (id) => plannedWrites.has(`${id}.json`) || timetableExists(`${id}.json`),
   })
   warnings.push(...calendar.warnings)
+
+  // 運休の注記の警告。人が見た日（人の override・人の削除の記録）で、行の今日以降の日がすべて埋まっていれば出さない。
+  // Bot の管理キーは「人が見た」ことにならないので数えない（手置きの event ファイルの判定と同じ isBotKey）
+  const isHumanDate = (date: string) =>
+    (date in input.liveOverrides && !isBotKey(date)) ||
+    input.state.suppressed_overrides?.[date] !== undefined ||
+    calendar.suppressed[date] !== undefined
+  for (const note of closureNotes) {
+    note.closedDates = note.dates.filter((date) => calendar.managed.closed?.[date] !== undefined)
+    const unhandledConflicts = note.conflictDates.filter((date) => !isHumanDate(date))
+    if (unhandledConflicts.length > 0) {
+      warnings.push({
+        level: 'warn',
+        code: 'closure_note_conflict',
+        message:
+          `運休の注記の ${unhandledConflicts.join(', ')} は、Bot が取り込んだイベントの適用日と重なるため、全便運休にせずイベントの指定に任せました。` +
+          `掲載ページを確認し、運休なら calendar_rules.json の overrides に timetable_closed を手動で指定してください「${note.line}」`,
+      })
+    }
+    if (note.status !== 'unconfirmed') continue
+    if (note.coverDates.length > 0 && note.coverDates.every(isHumanDate)) continue
+    warnings.push({
+      level: 'warn',
+      code: 'closure_note_unconfirmed',
+      message:
+        `掲載ページに運休の注記がありますが、自動では全便運休にしませんでした（${note.reason}）。` +
+        (note.coverDates.length > 0 ? `読めた今日以降の日付: ${note.coverDates.join(', ')}。` : '') +
+        '注記どおり運休なら、calendar_rules.json の overrides に該当日を timetable_closed で手動指定してください' +
+        `（行の今日以降の日がすべて手動の指定で埋まると、この警告は止まります）「${note.line}」`,
+    })
+  }
 
   // 実際に特別ダイヤを張れた日だけを報告する（手動 override や人が消した日は put で落ちる）
   for (const failed of failedEvents) {
@@ -632,7 +695,9 @@ export function buildPlan(input: PlanInput): PlanOutput {
         message:
           `長期休暇（${season}）の時刻表を取り込めなかったため、${span}のうち ${failed.specialDates.length} 日を特別ダイヤにしました` +
           '（アプリは発車時刻を出さず大学ホームページへ誘導します）。' +
-          (rest > 0 ? `残りの ${rest} 日は、イベント・手動 override・人が削除した日付のため、特別ダイヤにしていません。` : '') +
+          (rest > 0
+            ? `残りの ${rest} 日は、運休の注記・イベント・手動 override・人が削除した日付のため、特別ダイヤにしていません。`
+            : '') +
           (failed.retry
             ? '翌日以降の実行で読み取りを再試行し、成功すれば長期休暇ダイヤに置き換わります。'
             : '画像の内容が変わるまで読み直しません。必要なら手動で override と時刻表を設定してください。') +
@@ -644,7 +709,7 @@ export function buildPlan(input: PlanInput): PlanOutput {
         level: 'info',
         code: 'vacation_failed_not_special',
         message:
-          `長期休暇（${season}）の時刻表を取り込めませんでしたが、${span}は、イベント・手動 override・人が削除した日付のため、` +
+          `長期休暇（${season}）の時刻表を取り込めませんでしたが、${span}は、運休の注記・イベント・手動 override・人が削除した日付のため、` +
           `特別ダイヤにしていません「${failed.line}」。`,
         url: failed.url,
       })
@@ -663,7 +728,17 @@ export function buildPlan(input: PlanInput): PlanOutput {
     describeAcademicUpdate(update, calendar, input.holidays, input.today),
   )
 
-  return { filePlans, calendar, nextState, validationFailures, warnings, failedEvents, failedVacations, academicReports }
+  return {
+    filePlans,
+    calendar,
+    nextState,
+    validationFailures,
+    warnings,
+    failedEvents,
+    failedVacations,
+    academicReports,
+    closureNotes,
+  }
 }
 
 /**

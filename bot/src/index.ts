@@ -32,6 +32,7 @@ import {
   type AcademicResult,
 } from './academicCalendar.js'
 import { botOwnedEventIds, isManualEventDate, isPastCleanupOnly } from './calendar.js'
+import { CLOSURE_VIA_LABEL } from './closureNotes.js'
 import { buildAppliedFooter, buildReport, buildStepSummary, formatWarning, linkDates, oneLine } from './report.js'
 import {
   readState,
@@ -113,6 +114,8 @@ async function main(): Promise<void> {
       ...(c.yearGuessed ? { yearGuessed: true } : {}),
     })),
   )
+  // FR-2 の 7【v1.33】運休の注記の候補（自動で全便運休にするかは plan.ts が決める）
+  if (extracted.closureLines.length > 0) log('extractLinks', `運休の注記の候補 ${extracted.closureLines.length} 件`, extracted.closureLines)
 
   // ---- 4. 祝日 ---------------------------------------------------------
   const holidaysResult = await fetchHolidays()
@@ -314,6 +317,7 @@ async function main(): Promise<void> {
     // 時刻表リンクを1件も抽出できていない実行では、消えたイベントの連続確認を進めない
     extractionHealthy: classified.length > 0,
     academic: { results: academicResults, pageHealthy: academicPageHealthy },
+    closureLines: extracted.closureLines,
   })
   warnings.push(...planned.warnings)
   if (holidaysResult.source) planned.nextState.holidays_source = holidaysResult.source
@@ -361,6 +365,15 @@ async function main(): Promise<void> {
       decisions: academicDecisions.map((d) => ({ fiscalYear: d.fiscalYear, action: d.action, url: d.link.url, reason: d.reason })),
       reports: planned.academicReports,
     },
+    closureNotes: planned.closureNotes.map((n) => ({
+      line: n.line,
+      status: n.status,
+      ...(n.via ? { via: n.via } : {}),
+      ...(n.reason ? { reason: n.reason } : {}),
+      dates: n.dates,
+      closedDates: n.closedDates,
+      conflictDates: n.conflictDates,
+    })),
     warnings,
     validationFailures: planned.validationFailures,
   }
@@ -431,6 +444,11 @@ async function main(): Promise<void> {
     failedEvents: planned.failedEvents,
     failedVacations: planned.failedVacations,
     academicReports: planned.academicReports,
+    closureNotes: planned.closureNotes.map((n) => ({
+      line: n.line,
+      ...(n.via ? { via: CLOSURE_VIA_LABEL[n.via] } : {}),
+      closedDates: n.closedDates,
+    })),
   })
   writeTextFile(CONFIG.reportPath, body)
   // 反映済みの知らせと取り消し手順は別のファイルに書く。この時点では push の結果が

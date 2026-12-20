@@ -233,7 +233,12 @@ export interface StateAcademicCalendar extends StateFetchCheck {
 }
 
 export interface ManagedOverrides {
-  /** 読めない掲示の期間を塗り潰した特別ダイヤ（最優先） */
+  /**
+   * 掲載ページの運休の注記から張った全便運休（FR-2 の 7・FR-9 の 3-0【v1.33】）。手動の次に強い。
+   * 後から追加したカテゴリなので、旧 state.json では undefined になりうる
+   */
+  closed?: Record<string, string>
+  /** 読めない掲示の期間を塗り潰した特別ダイヤ */
   special: Record<string, string>
   event: Record<string, string>
   vacation: Record<string, string>
