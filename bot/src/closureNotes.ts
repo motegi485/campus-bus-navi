@@ -10,7 +10,8 @@
  *   [見出し] 日付 [範囲の記号 日付] [は] [全便][臨時]運休 [します|です|となります|いたします] [。]
  * 日付の字句が決まった形（YYYY年M月D日（曜））から崩れた行（「日」の抜け・「/」・波ダッシュ以外の範囲の記号）は、
  * どの日付にも曜日を求め、書かれた曜日と実際の曜日の一致で日付と年を裏付ける。
- * 前後の行との関係（取り消し線・訂正の矢印など。extractLinks.ts が候補の context に持たせる）があれば、形が合っても要確認。
+ * 前後の行も、許可する形（時刻表リンクの行・許可の形の運休の行・お盆の実例の形の補足・時刻表の見出し）だけを問題なしとし、
+ * それ以外の行や取り消し線があれば、形が合っても要確認（contextReason。extractLinks.ts は前後の行の事実だけを集める）。
  * 運休の日付は state に持たず、毎回ページの行から求め直す（取り込めなかったイベントの日と同じ考え方）。
  * ここは純関数だけを置く（extractLinks.ts は候補を集めるだけ、plan.ts が入れる先と警告を決める）。
  */
@@ -27,7 +28,7 @@ import {
   type RawDate,
 } from './extractLinks.js'
 import { dayOfWeek, daysInclusive, eachDate, isAfter, isBefore, isRealDate, parseDate } from './time.js'
-import type { ClosureCandidate, ClosureContext } from './types.js'
+import type { ClosureCandidate, ClosureNeighbor } from './types.js'
 
 /** 曜日番号（0=日 … 6=土）→ 字 */
 const WEEKDAY_CHARS = ['日', '月', '火', '水', '木', '金', '土'] as const
@@ -119,19 +120,27 @@ function resolveClosureDates(raws: RawDate[], today: string): string[] {
   return resolveDates(raws, today, closureEarliest(today)).dates
 }
 
-/** 緩い形で読んだ日付（月の省かれた日は前の日付の月。前に月が無ければ読まない）。年は resolveClosureDates で決める */
-function looseDates(line: string, today: string): string[] {
-  const raws: RawDate[] = []
+/** 緩い字句の日付の直後の曜日の括弧（「日」の抜けた「1月3（日）」も見る）。グループ 1: 曜日の字 */
+const LOOSE_WEEKDAY_RE = /^\s*日?\s*[（(]([日月火水木金土])/
+
+/**
+ * 緩い形で読んだ日付（月の省かれた日は前の日付の月。前に月が無ければ読まない）。年は resolveClosureDates で決める。
+ * weekday は、年の書いてある日付の直後に書かれた曜日の字（年の書き誤りの検出だけに使う。
+ * 年の無い日付の曜日は見ない: 年の無い過ぎた注記は、翌年の日付と読まれても今までどおり黙る）
+ */
+function looseDates(line: string, today: string): { date: string; weekday?: string }[] {
+  const raws: ShapeDate[] = []
   for (const m of line.matchAll(looseDateTokenRe())) {
     if (m[4] !== undefined) {
       const prev = raws[raws.length - 1]
       if (prev) raws.push({ month: prev.month, day: Number(m[4]) })
       continue
     }
-    raws.push({ ...(m[1] ? { year: Number(m[1]) } : {}), month: Number(m[2]), day: Number(m[3]) })
+    const weekday = m[1] ? line.slice(m.index + m[0].length).match(LOOSE_WEEKDAY_RE)?.[1] : undefined
+    raws.push({ ...(m[1] ? { year: Number(m[1]) } : {}), month: Number(m[2]), day: Number(m[3]), ...(weekday ? { weekday } : {}) })
   }
   if (raws.length === 0) return []
-  return resolveClosureDates(raws, today)
+  return resolveClosureDates(raws, today).map((date, i) => ({ date, ...(raws[i]!.weekday ? { weekday: raws[i]!.weekday } : {}) }))
 }
 
 /** 行の範囲の記号の数。始まりの「から」「より」と終わりの「まで」「迄」は対で 1 つと数える */
@@ -148,7 +157,9 @@ function rangeMarkCount(line: string): number {
  * （範囲の両端だけが人の指定で埋まった状態では止めない）。読めない日付は数えない
  */
 export function coverDatesOf(line: string, today: string): string[] {
-  const dates = looseDates(line, today).filter((d) => isRealDate(d))
+  const dates = looseDates(line, today)
+    .map(({ date }) => date)
+    .filter((d) => isRealDate(d))
   let all = dates
   if (dates.length === 2 && rangeMarkCount(line) === 1 && !isAfter(dates[0]!, dates[1]!)) {
     if (daysInclusive(dates[0]!, dates[1]!) <= CONFIG.periodMaxRangeDays) all = eachDate(dates[0]!, dates[1]!)
@@ -179,7 +190,8 @@ const SHAPE_REASON =
  *   5. 範囲の記号があれば始まり ≠ 終わり
  *   6. 始まり ≦ 終わり、両端を含めて 14 日以内、始まりが今日から 183 日以内
  * 1〜6 を満たした行は、終わりの日が今日より前なら past（何もしない）。
- * 満たさない行は、緩い形で読める実在日がすべて今日より前なら past（ページに残った過ぎた注記は黙る）、それ以外は unconfirmed
+ * 満たさない行は、緩い形で読める実在日がすべて今日より前で、年の書いてある日付の曜日がすべて合えば past（ページに残った過ぎた注記は黙る）、
+ * それ以外は unconfirmed（年の書いてある日付の曜日が合わない行は、年の書き誤り「2025年12月28日（月）」の可能性があるので黙らない）
  */
 export function judgeByRule(line: string, today: string): RuleResult {
   const shape = readShape(line)
@@ -190,9 +202,11 @@ export function judgeByRule(line: string, today: string): RuleResult {
     if (isBefore(checked.dates[checked.dates.length - 1]!, today)) return { kind: 'past' }
     return { kind: 'confirmed', dates: checked.dates }
   }
-  // 自動にしない行。過去の注記は、緩い形で読める実在日がすべて今日より前（「日」の抜けた「1月3」も数える）
-  const loose = looseDates(line, today).filter((d) => isRealDate(d))
-  if (loose.length > 0 && loose.every((d) => isBefore(d, today))) return { kind: 'past' }
+  // 自動にしない行。過去の注記は、緩い形で読める実在日がすべて今日より前（「日」の抜けた「1月3」も数える）で、年の書いてある日付の曜日が合うもの
+  const loose = looseDates(line, today).filter(({ date }) => isRealDate(date))
+  const past = loose.length > 0 && loose.every(({ date }) => isBefore(date, today))
+  const weekdaysMatch = loose.every(({ date, weekday }) => weekday === undefined || weekday === weekdayChar(date))
+  if (past && weekdaysMatch) return { kind: 'past' }
   return { kind: 'unconfirmed', reason: checked.reason }
 }
 
@@ -232,15 +246,60 @@ function checkShape(shape: Shape, today: string): { dates: string[] } | { reason
   return { dates: eachDate(start, end) }
 }
 
-/** 前後の行との関係ごとの、要確認の理由 */
-const CONTEXT_REASONS: Record<ClosureContext, string> = {
-  struck: '行に取り消し線があります（訂正・取り消しの可能性があります）',
-  afterStruck: '直前の行に取り消し線があります（訂正の可能性があります）',
-  continuation: '直前の行が範囲の記号か列挙の区切りで終わるため、前の行から続く注記の可能性があります',
-  arrowClosure: '運休の行が続き、後ろの行が「→」で始まります（訂正の可能性があります）',
-  arrowChange: '次の行が「→」で始まり、変更・訂正・取り消しなどを表す語があります（訂正の可能性があります）',
-  precedingNote: '直前の行に別の文があります（見出し・但し書きの可能性があります）',
-  followingNote: '次の行に別の文があります（但し書き・補足の可能性があります）',
+// ---------------------------------------------------------------------------
+// 前後の行（許可する形だけを問題なしとする。判定は contextReason の 1 か所）
+// ---------------------------------------------------------------------------
+
+/** 行頭が「→」「⇒」 */
+const ARROW_LINE_RE = /^[→⇒]/
+/**
+ * お盆の実例の形の補足（closureBody の文に当てる。行頭の「→」「⇒」は別に見る）:
+ * 日付 1 つ [曜日の括弧] [○○発] 時刻 最終時刻|始発時刻。実例「→ 2026年 8月12日（水）　大学発10：00　最終時刻」
+ */
+const SUPPLEMENT_RE =
+  /^(?:\d{4}年)?\d{1,2}月\d{1,2}日(?:[（(][日月火水木金土](?:・祝)?[）)])?(?:[\p{sc=Han}\p{sc=Katakana}ー]{1,6}発)?\d{1,2}[:：]\d{2}(?:最終|始発)時刻$/u
+/** 時刻表の見出しの行（実例「【 令和8年度 前期 スクールバス時刻表 】」） */
+const TIMETABLE_HEADING_RE = /^【.*時刻表.*】$/
+
+/**
+ * 運休の候補の前後にあってよい行（取り消し線の無いもの）:
+ *   (a) 時刻表リンクの行 (b) 運休の注記の許可の形（FORM_RE）に合う行 (c) お盆の実例の形の「→」の補足
+ *   (d) 時刻表の見出し（【…時刻表…】）か、告知ボックスの題（CONFIG.closureNeutralTitles）
+ * 前後に行が無い（ボックスの先頭・末尾）のも問題なし。これ以外の行は、見出し・但し書き・訂正の可能性がある
+ */
+function isNeutralNeighbor(neighbor: ClosureNeighbor): boolean {
+  if (neighbor.struck) return false
+  const { text } = neighbor
+  return (
+    neighbor.timetableLink === true ||
+    readShape(text) !== null ||
+    (ARROW_LINE_RE.test(text) && SUPPLEMENT_RE.test(closureBody(text))) ||
+    TIMETABLE_HEADING_RE.test(text) ||
+    CONFIG.closureNeutralTitles.includes(text)
+  )
+}
+
+/** 前後の行の理由（問題なしなら null） */
+function neighborReason(side: '直前' | '直後', neighbor: ClosureNeighbor | undefined): string | null {
+  if (!neighbor || isNeutralNeighbor(neighbor)) return null
+  return neighbor.struck
+    ? `${side}の行に取り消し線があります（訂正の可能性があります）「${neighbor.text}」`
+    : `${side}の行が、問題なしとする形（時刻表リンクの行・決まった書き方の運休の注記・最終／始発時刻の補足・時刻表の見出し）` +
+        `ではありません（見出し・但し書き・訂正の可能性があります）「${neighbor.text}」`
+}
+
+/** 前後の行との関係で要確認にする理由（無ければ null。形の判定 judgeByRule より先に見る） */
+function contextReason({ line, struck, before, after }: ClosureCandidate): string | null {
+  if (struck) return '行に取り消し線があります（訂正・取り消しの可能性があります）'
+  const reason = neighborReason('直前', before) ?? neighborReason('直後', after)
+  if (reason) return reason
+  // 運休の注記が 2 つ続き、後ろが「→」で始まる（前の注記の訂正の可能性）。両方を要確認にする
+  // （ここに来た前後の運休の行は、許可の形に合う行だけ）
+  const isClosureForm = (text: string): boolean => readShape(text) !== null
+  const arrowPair =
+    (before !== undefined && isClosureForm(before.text) && ARROW_LINE_RE.test(line)) ||
+    (after !== undefined && isClosureForm(after.text) && ARROW_LINE_RE.test(after.text))
+  return arrowPair ? '運休の行が続き、後ろの行が「→」で始まります（訂正の可能性があります）' : null
 }
 
 /** 運休の注記 1 行の判定（過去の注記は含めない） */
@@ -258,22 +317,24 @@ export interface ClosureNote {
 }
 
 /**
- * 運休の注記の候補を判定する（過ぎた注記は落とす）。前後の行との関係があれば、形が合っても要確認。
- * それ以外は judgeByRule のとおり
+ * 運休の注記の候補を判定する（過ぎた注記は落とす）。前後の行との関係（contextReason）があれば、形が合っても要確認。
+ * それ以外は judgeByRule のとおり。同じ行が 2 か所にあれば 1 件にまとめ、1 か所でも要確認なら要確認
  */
 export function judgeClosureLines(candidates: ClosureCandidate[], today: string): ClosureNote[] {
-  const notes: ClosureNote[] = []
-  for (const { line, context } of candidates) {
+  const notes = new Map<string, ClosureNote>()
+  for (const candidate of candidates) {
+    const { line } = candidate
     const rule = judgeByRule(line, today)
     if (rule.kind === 'past') continue
+    const reason = contextReason(candidate) ?? (rule.kind === 'unconfirmed' ? rule.reason : undefined)
+    const known = notes.get(line)
+    if (known && (known.status === 'unconfirmed' || reason === undefined)) continue
     const coverDates = coverDatesOf(line, today)
-    if (context) {
-      notes.push({ line, status: 'unconfirmed', dates: [], reason: CONTEXT_REASONS[context], coverDates })
-    } else if (rule.kind === 'confirmed') {
-      notes.push({ line, status: 'confirmed', dates: rule.dates, coverDates })
+    if (rule.kind === 'confirmed' && reason === undefined) {
+      notes.set(line, { line, status: 'confirmed', dates: rule.dates, coverDates })
     } else {
-      notes.push({ line, status: 'unconfirmed', dates: [], reason: rule.reason, coverDates })
+      notes.set(line, { line, status: 'unconfirmed', dates: [], coverDates, ...(reason !== undefined ? { reason } : {}) })
     }
   }
-  return notes
+  return [...notes.values()]
 }

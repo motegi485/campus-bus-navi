@@ -191,29 +191,28 @@ export interface RejectedImage {
 }
 
 /**
- * 運休の注記の候補の行の、前後の行との関係（FR-2 の 7【v1.33】）。どれかがあれば、行の形が許可の形に合っても要確認にする。
- *   struck: 行に取り消し線がある / afterStruck: 直前の行に取り消し線がある /
- *   continuation: 直前の行が範囲の記号か列挙の区切りで終わる（前の行から続く注記の可能性） /
- *   arrowClosure: 運休の候補が 2 つ続き、後ろが「→」「⇒」で始まる（両方に付ける） /
- *   arrowChange: 直後の行が「→」「⇒」で始まり、変更・訂正・取消などの語を含む /
- *   precedingNote: 直前の行が、運休の候補・「→」で始まる日付のある行・見出しの一覧の語だけの行のどれでもない文 /
- *   followingNote: 直後の行が、運休の候補・「→」で始まる日付のある行・日付の無い見出し記号（●など）の行のどれでもない文
- *   （前後の文が見出し・但し書きになっている可能性。「【取消】」「※ただし、午前の便は運行します」）
+ * 運休の注記の候補の前後の行（FR-2 の 7【v1.33】。extractLinks.ts が事実だけを集め、問題なしかは closureNotes.ts が決める）。
+ * text は正規化した行の文（アンカーを含む行はアンカーの文字も含む）
  */
-export type ClosureContext =
-  | 'struck'
-  | 'afterStruck'
-  | 'continuation'
-  | 'arrowClosure'
-  | 'arrowChange'
-  | 'precedingNote'
-  | 'followingNote'
+export interface ClosureNeighbor {
+  text: string
+  /** 時刻表のリンク（画像で「時刻表」の文字のアンカー）を含む行 */
+  timetableLink?: true
+  /** 取り消し線がある行 */
+  struck?: true
+}
 
-/** 運休の注記の候補（extractLinks.ts が集める。line はページの文を正規化しただけのもので、印を付けない） */
+/**
+ * 運休の注記の候補（extractLinks.ts が集める。ページ上の順。同じ行が 2 か所にあれば 2 件）。
+ * line はページの文を正規化しただけのもの。before・after は同じボックスの中の直前・直後の行（空の行は飛ばす）で、
+ * 無ければボックスの先頭・末尾
+ */
 export interface ClosureCandidate {
   line: string
-  /** 前後の行との関係（最初に見つかったもの）。無ければ行の形だけで判定する */
-  context?: ClosureContext
+  /** 行に取り消し線がある */
+  struck?: true
+  before?: ClosureNeighbor
+  after?: ClosureNeighbor
 }
 
 export interface StateSpecial {

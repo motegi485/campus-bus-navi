@@ -46,7 +46,7 @@ const closureWarnings = (planned: ReturnType<typeof plan>) => planned.warnings.f
 
 describe('実物の年末年始の行（2026-12-20 のページ）', () => {
   it('抽出すると候補は年末年始の行だけ', () => {
-    expect(extractLinks(SNAPSHOT_1220, undefined, '2026-12-20').closureCandidates).toEqual([{ line: NEW_YEAR }])
+    expect(extractLinks(SNAPSHOT_1220, undefined, '2026-12-20').closureCandidates.map((c) => c.line)).toEqual([NEW_YEAR])
   })
 
   // [今日, 人の指定, Bot が全便運休にする日]。警告はどれも出ない

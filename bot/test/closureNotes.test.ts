@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest'
 import { coverDatesOf, judgeByRule, judgeClosureLines } from '../src/closureNotes.js'
 import { CONFIG } from '../src/config.js'
 import { daysInclusive, eachDate } from '../src/time.js'
-import type { ClosureContext } from '../src/types.js'
+import type { ClosureCandidate, ClosureNeighbor } from '../src/types.js'
 
 const TODAY_OCT = '2026-10-03'
 const TODAY_DEC = '2026-12-20'
@@ -312,31 +312,96 @@ describe('要確認を人の指定で止めるかに使う日（coverDatesOf）'
   })
 })
 
-describe('前後の行との関係（形が合っても要確認）', () => {
+describe('前後の行（許可する形だけを問題なしとする。形が合っても要確認）', () => {
   const LINE = '● 12月28日（月）は運休します'
-  it.each<[ClosureContext, string]>([
-    ['struck', '取り消し線'],
-    ['afterStruck', '直前の行に取り消し線'],
-    ['continuation', '前の行から続く注記の可能性'],
-    ['arrowClosure', '訂正の可能性'],
-    ['arrowChange', '変更・訂正・取り消し'],
-    ['precedingNote', '直前の行に別の文'],
-    ['followingNote', '次の行に別の文'],
-  ])('%s', (context, reason) => {
+  const judge = (candidate: Omit<ClosureCandidate, 'line'>, line = LINE, today = TODAY_DEC) =>
+    judgeClosureLines([{ line, ...candidate }], today)
+  const link: ClosureNeighbor = { text: '2026年12月22日（火）～12月27日（日） 時刻表はコチラ', timetableLink: true }
+
+  it.each<[string, Omit<ClosureCandidate, 'line'>]>([
+    ['前後に行が無い（ボックスの先頭・末尾）', {}],
+    ['(a) 時刻表リンクの行', { before: link, after: link }],
+    ['(b) 許可の形の運休の行', { before: { text: '12月27日（日）は運休します' }, after: { text: '2026年12月29日は運休' } }],
+    ['(c) お盆の実例の形の補足', { before: { text: '→ 2026年 8月12日（水） 大学発10：00 最終時刻' }, after: { text: '⇒ 12月29日（火）17:00 始発時刻' } }],
+    ['(d) 時刻表の見出しとボックスの題', { before: { text: '【 令和8年度 前期 スクールバス時刻表 】' }, after: { text: '無料スクールバス運行アナウンス' } }],
+  ])('%s は問題なし', (_name, candidate) => {
+    expect(judge(candidate)).toEqual([{ line: LINE, status: 'confirmed', dates: ['2026-12-28'], coverDates: ['2026-12-28'] }])
+  })
+
+  it.each<[string, Omit<ClosureCandidate, 'line'>, string]>([
+    ['行の取り消し線', { struck: true, before: link }, '行に取り消し線'],
+    ['取り消し線のある時刻表リンクの行', { before: { ...link, struck: true } }, '直前の行に取り消し線'],
+    ['時刻表でないリンクの行', { before: { text: '下記の運休は取り消しました。詳細はこちら' } }, '直前の行'],
+    ['「→」の訂正（訂正の語なし）', { after: { text: '→ 12月28日（月）は通常どおり運行します' } }, '直後の行'],
+    ['最終時刻の補足の形に別の文', { after: { text: '→ 12月27日（日） 大学発10：00 最終時刻（取りやめ）' } }, '直後の行'],
+    ['日付の無い ● 見出し', { after: { text: '● 上記の運休は取りやめになりました' } }, '直後の行'],
+    ['見出しの一覧の語だけの行', { before: { text: '● 冬季休業' } }, '直前の行'],
+    ['許可の形でない運休の行（過去の日付だけ）', { before: { text: '※12月20日掲載の下記の運休は中止します' } }, '直前の行'],
+    ['範囲の記号で終わる行', { before: { text: '※12月21日（月）～' } }, '直前の行'],
+    ['運休の行が続き後ろが「→」（前の行の側）', { after: { text: '→ 12月29日（火）は運休します' } }, '後ろの行が「→」'],
+  ])('%s は要確認', (_name, candidate, reason) => {
     expect(judgeByRule(LINE, TODAY_DEC)).toEqual(confirmed(['2026-12-28']))
-    expect(judgeClosureLines([{ line: LINE, context }], TODAY_DEC)).toEqual([
+    expect(judge(candidate)).toEqual([
       { line: LINE, status: 'unconfirmed', dates: [], reason: expect.stringContaining(reason), coverDates: ['2026-12-28'] },
     ])
   })
 
-  it('崩れた字句の形（実物の年末年始）でも、前後の行との関係があれば要確認', () => {
-    expect(judgeClosureLines([{ line: NEW_YEAR, context: 'precedingNote' }], TODAY_DEC)).toEqual([
+  it('運休の行が続き後ろが「→」（後ろの行の側）も要確認', () => {
+    expect(judge({ before: { text: LINE } }, '→ 12月29日（火）は運休します')[0]).toMatchObject({
+      status: 'unconfirmed',
+      reason: expect.stringContaining('後ろの行が「→」'),
+    })
+  })
+
+  it('理由に前後の行の文を入れる', () => {
+    expect(judge({ after: { text: '※ただし、午前の便は運行します' } })[0]!.reason).toContain('「※ただし、午前の便は運行します」')
+  })
+
+  it('崩れた字句の形（実物の年末年始）でも、前後の行が問題なしの形でなければ要確認', () => {
+    expect(judge({ before: { text: '【取消】' } }, NEW_YEAR)).toEqual([
       expect.objectContaining({ status: 'unconfirmed', dates: [], reason: expect.stringContaining('直前の行') }),
     ])
   })
 
-  it('過ぎた注記は、前後の行との関係があっても黙る', () => {
-    expect(judgeClosureLines([{ line: LINE, context: 'struck' }], '2026-12-29')).toEqual([])
+  it('過ぎた注記は、前後の行に問題があっても黙る', () => {
+    expect(judge({ struck: true }, LINE, '2026-12-29')).toEqual([])
+  })
+})
+
+describe('過ぎた注記（黙る）と、年の書き誤り（要確認）', () => {
+  it.each([
+    // 2025-12-28 は日曜、2026-01-04 は日曜（掲示の曜日は 2026〜2027 年のもの）
+    '※年末年始 2025年12月28日（月）～2026年1月3日（日）は運休します。',
+    '2026年1月4日（月）は運休します',
+    '※ 2025年12月28日（月）、29日（火）は運休',
+  ])('曜日が実際の曜日と合わない過去の日付の行は、黙らず要確認 %j', (line) => {
+    expect(judgeByRule(line, '2026-12-21')).toMatchObject({ kind: 'unconfirmed' })
+  })
+
+  it('年の書き誤りの年末年始の行は、理由つきで要確認（メールに載る）', () => {
+    expect(judgeClosureLines(candidates('2025年12月28日（月）～2026年1月3日（日）は運休します'), '2026-12-21')).toEqual([
+      expect.objectContaining({ status: 'unconfirmed', reason: expect.stringContaining('曜日が合わない') }),
+    ])
+  })
+
+  it.each([
+    ['曜日が合う過ぎた注記', '2026年12月14日（月）は運休します', '2026-12-21'],
+    ['曜日の無い過ぎた注記', '● 8月13日～8月15日 運休', '2026-12-21'],
+    ['曜日の合う、許可の形でない過ぎた注記', '※ 12月14日（月）、15日（火）は運休', '2026-12-21'],
+    // 年の無い過ぎた注記は、曜日の合わない翌年の日付と読まれても黙る（年の書き誤りは年のある日付だけで見る）
+    ['年の無い過ぎた注記（1 年後。2027-12-28 は火曜）', '12月28日（月）～1月3日（日）は運休します', '2028-01-04'],
+    ['年の無い過ぎた注記（1 年後。2027-08-13 は金曜）', '8月13日（木）～15（土）は運休いたします。', '2027-08-14'],
+    ['年の無い、許可の形でない過ぎた注記（1 年後）', '※ 10月17日（土）、10月24日は運休', '2027-10-25'],
+  ])('%s は今までどおり黙る', (_name, line, today) => {
+    expect(judgeByRule(line, today)).toEqual({ kind: 'past' })
+  })
+
+  it('年の無い過ぎた注記が要確認になる日は、前と同じ（183 日後に翌年の日付と読まれてから、その日付が過ぎるまで）', () => {
+    const line = '12月28日（月）～1月3日（日）は運休します'
+    expect(judgeByRule(line, '2027-06-28')).toEqual({ kind: 'past' })
+    expect(judgeByRule(line, '2027-06-29')).toMatchObject({ kind: 'unconfirmed' })
+    expect(judgeByRule(line, '2028-01-03')).toMatchObject({ kind: 'unconfirmed' })
+    expect(judgeByRule(line, '2028-01-04')).toEqual({ kind: 'past' })
   })
 })
 

@@ -6,7 +6,7 @@
 import * as cheerio from 'cheerio'
 import type { AnyNode, Element, Text } from 'domhandler'
 import { CONFIG } from './config.js'
-import type { ClassifiedLink, ClosureCandidate, ClosureContext, LinkInfo, LinkKind, Season, Warning } from './types.js'
+import type { ClassifiedLink, ClosureCandidate, ClosureNeighbor, LinkInfo, LinkKind, Season, Warning } from './types.js'
 import { formatDate, isAfter, isBefore, isRealDate, parseDate, todayJst } from './time.js'
 import { checkUrl } from './url.js'
 
@@ -18,7 +18,7 @@ const BLOCK_TAGS = new Set(['p', 'li', 'td', 'th', 'div', 'section', 'h1', 'h2',
  */
 const dateRe = (): RegExp => /(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日/g
 /** 波ダッシュ: U+FF5E（実測）/ U+301C / ASCII チルダ */
-export const TILDE_RE = /[～〜~]/
+const TILDE_RE = /[～〜~]/
 /**
  * 曜日の括弧。`（土）` だけでなく `（月・祝）` のような複数文字も対象にする。
  * 1 文字だけを対象にしていた頃は、10/12 の行ラベルが「（月 祝）」という残骸になっていた（2026-10-03）。
@@ -61,15 +61,11 @@ const RANGE_WORD_SOURCE = 'から|より|まで|乃至|迄'
 const RANGE_MARK_SOURCE = String.raw`[${RANGE_TILDE_CHARS}]|(?<=[\d日）)]\s*)[${RANGE_DASH_CHARS}]|${RANGE_WORD_SOURCE}`
 /** 範囲の記号を数える・探す（g） */
 export const rangeMarkRe = (): RegExp => new RegExp(RANGE_MARK_SOURCE, 'g')
-/** 範囲の記号で終わる行（後ろの句読点・空白は除いて見る） */
-const RANGE_MARK_AT_END_RE = new RegExp(`(?:${RANGE_MARK_SOURCE})[\\s。、，,.]*$`)
-/** 列挙の区切り（読点・中黒・と・や・及び）で終わる行（「※12月28日（月）及び」） */
-const ENUMERATION_AT_END_RE = /(?:[、，,・とや]|及び)\s*$/
 
 /** 運休の注記の行頭の箇条書きの記号（取り除いてから形を見る。お盆の実例は行頭が「→」） */
 const CLOSURE_LEADING_MARK_RE = /^[●○◆◇■□※・→⇒\s]+/
 /**
- * 運休の注記の形を見るための文（closureNotes.ts の許可の形と、前の行の見出しの判定で使う）。
+ * 運休の注記の形を見るための文（closureNotes.ts の許可の形と、前後の行の形の判定で使う）。
  * 正規化し、行頭の箇条書きの記号を除き、空白を詰める（数字と数字の間の空白は残す。「12月2 8日」を 28 日と読まない）
  */
 export function closureBody(line: string): string {
@@ -82,13 +78,7 @@ export const CLOSURE_HEADING_SOURCE = `(?:${[...CONFIG.closureHeadings]
   .sort((a, b) => b.length - a.length)
   .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
   .join('|')})(?:期間中|期間|中)?`
-/** 見出しの一覧の語だけの行（「● 冬季休業」）。運休の候補の前にあっても、日付の無い文として要確認にしない */
-const CLOSURE_HEADING_LINE_RE = new RegExp(`^${CLOSURE_HEADING_SOURCE}$`)
 
-/** 行頭が「→」「⇒」の行（訂正の矢印の検査） */
-const ARROW_LINE_RE = /^[→⇒]/
-/** 運休の候補の直後の「→」の行で、訂正の意味がありうる語（「→12月29日（火）に変更しました」） */
-const ARROW_CHANGE_RE = /変更|訂正|取消|取り消|中止|延期|誤/
 /** 取り消し線の要素（タグと、style の line-through） */
 const STRUCK_SELECTOR = 's, del, strike, [style*="line-through" i]'
 
@@ -104,15 +94,6 @@ function hasLooseMonthDay(normalized: string): boolean {
  */
 export function isClosureCandidate(normalized: string): boolean {
   return normalized.includes(CONFIG.closureKeyword) && hasLooseMonthDay(normalized)
-}
-
-/**
- * 運休の候補の前後にあってよい行: 別の運休の候補と、「→」「⇒」で始まる日付のある補足の行（お盆の実例の
- * 「→ 8月12日（水）大学発10：00 最終時刻」）。それ以外の文は、見出し・但し書き（「【取消】」「※ただし…」）の可能性がある。
- * 前の行では見出しの一覧の語だけの行（「● 冬季休業」）、次の行では日付の無い見出し記号の行（「● 後期授業期間」）も許す
- */
-function isNeutralNeighbor(normalized: string): boolean {
-  return isClosureCandidate(normalized) || (ARROW_LINE_RE.test(normalized) && hasLooseMonthDay(normalized))
 }
 
 // ---------------------------------------------------------------------------
@@ -317,66 +298,54 @@ function futureDatesInLine(normalized: string, today: string): string[] {
  * 【v1.33】同じ走査で、運休の注記の候補（isClosureCandidate）も集める。記号（●・→・※・なし）を問わない。
  * 候補になった行は possible_missed_dates にしない（同じ行が 2 つの警告になるのを避ける。
  * 運休の注記の判定と警告は closureNotes.ts と plan.ts が行う）。
- * 前後の行との関係（取り消し線・前の行から続く注記・訂正の矢印・前後の但し書き。types.ts の ClosureContext）は、
- * 行の文字列に印を付けずに、候補の context に持たせる（closureNotes.ts が要確認にする）。
- * 前後の行は、アンカーの無い行・区間（空の行は飛ばす）。アンカーを含む行・区間とボックスの境で途切れる
+ * 候補には、同じボックスの中の直前・直後の行（空の行は飛ばす。アンカーを含む行も 1 行と数える）の文と、
+ * 取り消し線・時刻表リンクの有無だけを持たせる。前後の行が問題なしかは closureNotes.ts が決める
  */
 function findUnusedDateLines(
   $: cheerio.CheerioAPI,
   usedNodes: Set<AnyNode>,
   multiAnchorBlocks: Set<AnyNode>,
   today: string,
+  isTarget: (a: Element) => boolean,
 ): { unused: string[]; closureCandidates: ClosureCandidate[] } {
   const unused: string[] = []
   const candidates: ClosureCandidate[] = []
-  /** 直前の行（アンカーを含む行・区間の後は null。空の行は飛ばす）。candidate はその行が運休の候補ならその候補 */
-  let previous: { text: string; struck: boolean; candidate: ClosureCandidate | null } | null = null
-  /** 前後の行との関係を付ける（最初のものを残す。どれでも要確認になる） */
-  const mark = (candidate: ClosureCandidate, context: ClosureContext): void => {
-    candidate.context ??= context
-  }
-  /** text が null はアンカーを含む行。asPreviousOnly はリンクの適用日に使った行（直前の行としてだけ数える） */
-  const check = (text: string | null, struck: boolean, asPreviousOnly = false): void => {
-    if (text === null) {
-      previous = null
-      return
-    }
+  /** 直前の行（ボックスの先頭では null） */
+  let previous: ClosureNeighbor | null = null
+  /** 直後の行を待っている候補 */
+  let waiting: ClosureCandidate | null = null
+  /**
+   * 1 行を見る。anchor はアンカーを含む行、timetableLink は時刻表リンクを含む行、
+   * neighborOnly はリンクの適用日に使った行（前後の行としてだけ数える）。
+   * アンカーを含む行は候補にも possible_missed_dates にもしない（時刻表リンクの行の読み方は変えない）
+   */
+  const check = (
+    text: string,
+    flags: { anchor: boolean; timetableLink: boolean; struck: boolean; neighborOnly: boolean },
+  ): void => {
     const normalized = normalizeLineText(text)
-    if (normalized === '') return // 空の行（&nbsp;・空白・<br> だけ）は直前の行の記憶を変えない
+    if (normalized === '') return // 空の行（&nbsp;・空白・<br> だけ）は数えない
+    const struck = flags.struck ? { struck: true as const } : {}
+    const line: ClosureNeighbor = { text: normalized, ...(flags.timetableLink ? { timetableLink: true as const } : {}), ...struck }
+    if (waiting) waiting.after = line
+    waiting = null
     const before = previous
-    // 運休の候補の直後の行: 「→」の訂正（「→12月29日（火）に変更しました」）と、但し書き（「※ただし…」）
-    if (before?.candidate) {
-      if (ARROW_LINE_RE.test(normalized) && ARROW_CHANGE_RE.test(normalized)) mark(before.candidate, 'arrowChange')
-      const sectionHeading = BULLET_RE.test(normalized) && !hasLooseMonthDay(normalized)
-      if (!isNeutralNeighbor(normalized) && !sectionHeading) mark(before.candidate, 'followingNote')
-    }
-    previous = { text: normalized, struck, candidate: null }
-    if (asPreviousOnly) return
+    previous = line
+    if (flags.neighborOnly || flags.anchor) return
     if (!isClosureCandidate(normalized)) {
       if (futureDatesInLine(normalized, today).length > 0) unused.push(normalized)
       return
     }
-    let candidate = candidates.find((c) => c.line === normalized)
-    if (!candidate) {
-      candidate = { line: normalized }
-      candidates.push(candidate)
-    }
-    previous.candidate = candidate
-    if (struck) mark(candidate, 'struck')
-    if (!before) return
-    if (before.struck) mark(candidate, 'afterStruck')
-    if (RANGE_MARK_AT_END_RE.test(before.text) || ENUMERATION_AT_END_RE.test(before.text)) mark(candidate, 'continuation')
-    if (!isNeutralNeighbor(before.text) && !CLOSURE_HEADING_LINE_RE.test(closureBody(before.text))) mark(candidate, 'precedingNote')
-    // 運休の候補の次の「→」の運休の候補は、訂正の可能性があるので両方を要確認にする
-    if (ARROW_LINE_RE.test(normalized) && before.candidate) {
-      mark(candidate, 'arrowClosure')
-      mark(before.candidate, 'arrowClosure')
-    }
+    waiting = { line: normalized, ...struck, ...(before ? { before } : {}) }
+    candidates.push(waiting)
   }
+  const hasTimetableLink = ($root: cheerio.Cheerio<AnyNode>): boolean =>
+    ($root.find('a[href]').addBack('a[href]').toArray() as Element[]).some(isTarget)
 
   for (const box of $(CONFIG.announceBoxSelector).toArray() as Element[]) {
     if (usedNodes.has(box)) continue // md-box 直下のアンカーで、ボックス全体を lineText に使った
     previous = null
+    waiting = null
     // 取り消し線: 行（区間）の中、行の要素そのもの、ボックスの祖先のどれかにあるもの
     const boxStruck = $(box).closest(STRUCK_SELECTOR).length > 0
     const struckElement = (el: Element): boolean =>
@@ -388,17 +357,25 @@ function findUnusedDateLines(
         const blockStruck = struckElement(node as Element)
         for (const segment of ($(node as Element).html() ?? '').split(/<br\s*\/?>/i)) {
           const $seg = cheerio.load(`<div>${segment}</div>`)
-          check($seg('a').length > 0 ? null : $seg('div').first().text(), blockStruck)
+          const $div = $seg('div').first()
+          check($div.text(), {
+            anchor: $seg('a').length > 0,
+            timetableLink: hasTimetableLink($div),
+            struck: blockStruck,
+            neighborOnly: false,
+          })
         }
         continue
       }
       const line = nodeLine($, node)
-      if (!line || line.hasAnchor) {
-        previous = null
-        continue
-      }
-      const struck = node.type === 'tag' ? struckElement(node as Element) : boxStruck
-      check(line.text, struck, usedNodes.has(node))
+      if (!line) continue
+      const isTag = node.type === 'tag'
+      check(line.text, {
+        anchor: line.hasAnchor,
+        timetableLink: isTag && hasTimetableLink($(node as Element)),
+        struck: isTag ? struckElement(node as Element) : boxStruck,
+        neighborOnly: usedNodes.has(node),
+      })
     }
   }
   return { unused, closureCandidates: candidates }
@@ -408,7 +385,7 @@ export interface ExtractResult {
   links: LinkInfo[]
   warnings: Warning[]
   /**
-   * 運休の注記の候補（正規化した行と、前後の行との関係。ページ上の順、行の重複なし。FR-2 の 7【v1.33】）。
+   * 運休の注記の候補（正規化した行と、前後の行の事実。ページ上の順。FR-2 の 7【v1.33】）。
    * アンカーを含まない行だけ。自動で全便運休にするかは closureNotes.ts が決める
    */
   closureCandidates: ClosureCandidate[]
@@ -517,7 +494,7 @@ export function extractLinks(
   }
 
   // FR-2 の 6(c): 日付が書いてあるのに、どのリンクにも使われなかった行（運休の注記の候補は除く。v1.33）
-  const scanned = findUnusedDateLines($, usedNodes, multiAnchorBlocks, today)
+  const scanned = findUnusedDateLines($, usedNodes, multiAnchorBlocks, today, isTarget)
   for (const line of [...duplicateLinkLines, ...scanned.unused]) {
     warnings.push({
       level: 'warn',
