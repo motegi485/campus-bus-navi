@@ -398,8 +398,8 @@ describe('過ぎた注記（黙る）と、年の書き誤り（要確認）', (
 
   it('年の無い過ぎた注記が要確認になる日は、前と同じ（183 日後に翌年の日付と読まれてから、その日付が過ぎるまで）', () => {
     const line = '12月28日（月）～1月3日（日）は運休します'
-    expect(judgeByRule(line, '2027-06-28')).toEqual({ kind: 'past' })
-    expect(judgeByRule(line, '2027-06-29')).toMatchObject({ kind: 'unconfirmed' })
+    expect(judgeByRule(line, '2027-06-29')).toEqual({ kind: 'past' })
+    expect(judgeByRule(line, '2027-06-30')).toMatchObject({ kind: 'unconfirmed' })
     expect(judgeByRule(line, '2028-01-03')).toMatchObject({ kind: 'unconfirmed' })
     expect(judgeByRule(line, '2028-01-04')).toEqual({ kind: 'past' })
   })
