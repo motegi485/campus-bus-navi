@@ -108,6 +108,24 @@ describe('Gemini に回す行（closureReadTargets）', () => {
     expect(closureReadTargets(lines, cache, TODAY)).toEqual(['※ 1月10（日）は運休'])
   })
 
+  it('規則で読めない書き方でも、天候・状況による条件つきの語がある行は回さない（要確認のメール）', () => {
+    const base = '※ 1月10（日）は運休'
+    expect(closureReadTargets([base], undefined, TODAY)).toEqual([base])
+    const lines = [
+      '※ 1月10（日）は雨天時は運休',
+      '※ 1月10（日）は台風接近の場合は運休',
+      '※ 1月10（日）は状況により運休することがあります',
+      '※年末年始 2026年12月28日（月）～2027年1月3（日）は荒天時は運休します。',
+    ]
+    expect(closureReadTargets(lines, undefined, TODAY)).toEqual([])
+    // 正しい答えの控えがあっても使わず、除外語の理由で要確認にする
+    const stormy = lines[3]!
+    const cache = { [closureLineKey(stormy)]: { line: stormy, ...GOOD, read_at: 'x' } }
+    const judged = judgeClosureLines(lines, TODAY, { cache })
+    expect(judged.map((j) => j.status)).toEqual(lines.map(() => 'unconfirmed'))
+    for (const note of judged) expect(note.reason).toContain('一部の便・条件・時刻・予定を表す語')
+  })
+
   it('過ぎた注記は回さない', () => {
     expect(closureReadTargets([NEW_YEAR], undefined, '2027-01-04')).toEqual([])
   })
