@@ -213,6 +213,21 @@ describe('実物の年末年始の行 × Gemini（控えあり・控えなし・
     expect(closureReadTargets([NEW_YEAR], planned.nextState.closure_reads, '2026-12-21')).toEqual([])
   })
 
+  // 見直しの指摘 7: 壊れた控えで実行が例外にならない
+  it('形の合わない控え（periods が null）は捨てて info を出し、要確認にする（例外にしない）', () => {
+    const planned = plan({
+      closureLines: [NEW_YEAR],
+      today: '2026-12-20',
+      state: {
+        version: 1,
+        closure_reads: { [key]: { line: NEW_YEAR, kind: 'all_day', periods: null, read_at: 'x' } as unknown as StateClosureRead },
+      },
+    })
+    expect(planned.nextState.closure_reads).toBeUndefined()
+    expect(planned.warnings.filter((w) => w.code === 'closure_read_discarded').map((w) => w.level)).toEqual(['info'])
+    expect(closureWarnings(planned).map((w) => w.code)).toEqual(['closure_note_unconfirmed'])
+  })
+
   it('Gemini で張った日のメールの表に「読み方」を出す', () => {
     const planned = plan({ closureLines: [NEW_YEAR], today: '2026-12-20', closureReads: freshRead })
     const report = buildReport({

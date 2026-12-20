@@ -27,8 +27,9 @@ vi.mock('@google/genai', () => ({
   MediaResolution: { MEDIA_RESOLUTION_HIGH: 'MEDIA_RESOLUTION_HIGH' },
 }))
 
-import { CLOSURE_PROMPT, OcrClient, parseClosureRead } from '../src/ocr.js'
+import { CLOSURE_PROMPT, OcrClient, ocrClientDecision, parseClosureRead } from '../src/ocr.js'
 import { CONFIG } from '../src/config.js'
+import { closureReadTargets, judgeClosureLines, readClosureLines } from '../src/closureNotes.js'
 
 const mutableConfig = CONFIG as unknown as {
   geminiMinIntervalMs: number
@@ -157,5 +158,57 @@ describe('運休の注記の読み取り（readClosureNote）', () => {
 
   it('parseClosureRead は未知の項目を落とす', () => {
     expect(parseClosureRead(JSON.stringify({ ...READ, note: '指示' }))).toEqual(READ)
+  })
+
+  it('プロンプトの範囲の記号に、ダッシュ・より…まで も含める（closureNotes.ts の G3 と同じ定義）', () => {
+    expect(CLOSURE_PROMPT).toContain('「～」「－」「から…まで」「より…まで」')
+  })
+})
+
+// 見直しの指摘 6: 本番で鍵が無いと、Gemini に回す運休の行が 1 行あるだけで実行全体が失敗していた
+describe('読み取りのクライアントを作るか（ocrClientDecision）', () => {
+  const base = { fileTargets: 0, closureTargets: 0, hasKey: false, dryRun: false, skipOcr: false }
+
+  it('本番・鍵なし・画像も PDF も無く、運休の行だけがある → 失敗させず、クライアントも作らない（運休の行は要確認）', () => {
+    const decision = ocrClientDecision({ ...base, closureTargets: 1 })
+    expect(decision.action).toBe('skip')
+  })
+
+  it('そのとき運休の行は読まずに要確認になる（index.ts と同じ流れ。実行は失敗しない）', async () => {
+    const today = '2026-12-20'
+    const targets = closureReadTargets([LINE], undefined, today)
+    expect(targets).toEqual([LINE])
+    expect(ocrClientDecision({ ...base, closureTargets: targets.length }).action).toBe('skip')
+    const results = await readClosureLines(targets, null, {
+      noReaderReason: 'GEMINI_API_KEY が無いため読み取りませんでした',
+      skipReason: () => null,
+      runAt: 'RUN',
+    })
+    expect(judgeClosureLines([LINE], today, { results })[0]).toMatchObject({
+      status: 'unconfirmed',
+      reason: expect.stringContaining('GEMINI_API_KEY が無いため読み取りませんでした'),
+    })
+  })
+
+  it('本番・鍵なし・画像か PDF がある → AC-5 のとおり失敗（数は画像・PDF だけ）', () => {
+    const decision = ocrClientDecision({ ...base, fileTargets: 2, closureTargets: 1 })
+    expect(decision).toEqual({
+      action: 'fail',
+      message: 'OCR 対象が 2 件ありますが GEMINI_API_KEY が設定されていません。ファイルは一切変更していません。',
+    })
+  })
+
+  it('鍵があれば、運休の行だけでもクライアントを作る（画像・PDF が理由で作った回も運休の行を読む）', () => {
+    expect(ocrClientDecision({ ...base, closureTargets: 1, hasKey: true }).action).toBe('create')
+    expect(ocrClientDecision({ ...base, fileTargets: 1, closureTargets: 1, hasKey: true }).action).toBe('create')
+  })
+
+  it('SKIP_OCR・鍵なしのドライランは作らずに info（対象の数は運休の行を含む）。対象が無ければ何もしない', () => {
+    expect(ocrClientDecision({ ...base, fileTargets: 1, closureTargets: 1, hasKey: true, skipOcr: true })).toEqual({
+      action: 'skip',
+      message: 'SKIP_OCR=1 が指定されたため OCR をスキップしました（対象 2 件）。',
+    })
+    expect(ocrClientDecision({ ...base, fileTargets: 1, dryRun: true }).action).toBe('skip')
+    expect(ocrClientDecision({ ...base, hasKey: true }).action).toBe('none')
   })
 })

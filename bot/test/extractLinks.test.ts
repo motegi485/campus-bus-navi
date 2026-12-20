@@ -11,6 +11,7 @@ import {
   resolveDates,
   extractEventLabel,
 } from '../src/extractLinks.js'
+import { judgeClosureLines } from '../src/closureNotes.js'
 import { isRealDate } from '../src/time.js'
 import { CONFIG } from '../src/config.js'
 import type { LinkInfo } from '../src/types.js'
@@ -254,6 +255,38 @@ describe('追加: 運休の注記の候補（closureLines）', () => {
   it('対象アンカーが複数ある <p> では、リンクの無い <br> 区間の運休の行を候補にする', () => {
     const html = box(`<p>10月10日（土） ${anchor('a')}<br>※ 10月17日（土）は運休<br>10月31日（土） ${anchor('b')}</p>`)
     expect(extractLinks(html, undefined, TODAY_OCT).closureLines).toEqual(['※ 10月17日（土）は運休'])
+  })
+
+  // 見直しの指摘 5: 注記が <p> 2 つに分かれると、後ろの 1 日だけが確定していた
+  it.each([
+    ['波ダッシュ', '※12月28日（月）～', '～'],
+    ['から', '※12月28日（月）から', 'から'],
+    ['ダッシュ', '※12月28日（月）－', '－'],
+  ])('直前の行が範囲の記号（%s）で終わる候補は、記号を頭に付けて渡し、要確認にする', (_name, previous, mark) => {
+    const today = '2026-12-20'
+    const html = box(`<p>2026年9月24日（木）～ ${anchor('a')}</p><p>${previous}</p><p>1月3日（日）は運休します</p>`)
+    const { closureLines, warnings } = extractLinks(html, undefined, today)
+    expect(closureLines).toEqual([`${mark} 1月3日（日）は運休します`])
+    expect(warnings).toEqual([])
+    expect(judgeClosureLines(closureLines, today)[0]).toMatchObject({
+      status: 'unconfirmed',
+      reason: expect.stringContaining('前の行から続く範囲の可能性'),
+    })
+  })
+
+  it('直前の行がアンカーを含む・範囲の記号で終わらないときは付けない', () => {
+    const html = box(`<p>2026年12月22日（火）～ ${anchor('a')}</p><p>1月3日（日）は運休します</p><p>※ご注意ください。</p><p>1月4日（月）は運休</p>`)
+    expect(extractLinks(html, undefined, '2026-12-20').closureLines).toEqual(['1月3日（日）は運休します', '1月4日（月）は運休'])
+  })
+
+  // 見直しの指摘 9: 日付の無い見出しの「運休」でリンク行のまとめを止めない（リンク行の読み方を変えない）
+  it('日付の無い「● 運休と特別ダイヤのお知らせ」は見出しとしてまとめる（v1.33 の前と同じ）', () => {
+    const html = box(`<p>● 運休と特別ダイヤのお知らせ</p><p>2026年10月3日（土）</p><p>10月10日（土） ${anchor('a')}</p>`)
+    const { links, closureLines, warnings } = extractLinks(html, undefined, TODAY_OCT)
+    expect(links[0]!.ownLineText).toBeDefined()
+    expect(classifyLinks(links, TODAY_OCT)[0]!.dates).toEqual(['2026-10-03', '2026-10-10'])
+    expect(closureLines).toEqual([])
+    expect(warnings).toEqual([])
   })
 })
 
@@ -849,6 +882,15 @@ describe('テスト3: 正規化と日付パース', () => {
     expect(resolveDates([{ month: 1, day: 1 }], TODAY)).toEqual({ dates: ['2027-01-01'], yearGuessed: true })
     // 3月1日 → 2026-03-01 は閾値より後なのでそのまま
     expect(resolveDates([{ month: 3, day: 1 }], TODAY)).toEqual({ dates: ['2026-03-01'], yearGuessed: true })
+  })
+
+  it('earliest（運休の注記の下限の日）を渡したときだけ、その日の年から探す。渡さなければ従来どおり', () => {
+    const raws = [{ month: 12, day: 28 }, { month: 1, day: 3 }]
+    // 2027-01-01: 従来は 2027-12-28（年またぎの注記が翌年へ外れる）
+    expect(resolveDates(raws, '2027-01-01').dates).toEqual(['2027-12-28', '2028-01-03'])
+    expect(resolveDates(raws, '2027-01-01', '2026-12-18').dates).toEqual(['2026-12-28', '2027-01-03'])
+    // 下限より前なら +1 年
+    expect(resolveDates(raws, '2027-01-20', '2027-01-06').dates).toEqual(['2027-12-28', '2028-01-03'])
   })
 
   it('期間の2つ目の日付は開始日と同年、跨ぐ場合は +1 年する', () => {

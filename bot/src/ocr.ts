@@ -658,6 +658,41 @@ export function ocrSkipReason(
   return null
 }
 
+/** ocrClientDecision の結果 */
+export type OcrClientDecision =
+  | { action: 'none' }
+  | { action: 'create' }
+  /** 作らない（ocr_skipped の info を出す）。運休の注記の行は読まずに要確認になる */
+  | { action: 'skip'; message: string }
+  /** AC-5: 本番で鍵が無いのに画像・PDF の読み取り対象がある（ファイルを変えずに実行を失敗させる） */
+  | { action: 'fail'; message: string }
+
+/**
+ * 読み取りのクライアントを作るか（index.ts。import で main が走るので純関数に切り出してある）。
+ * fileTargets は画像・PDF の読み取り対象（イベント・学年暦）、closureTargets は Gemini に回す運休の注記の行。
+ * AC-5（本番で鍵が無く読み取り対象があれば失敗）は画像・PDF だけで判定する。運休の注記の行は読めなくても
+ * 要確認になるだけなので、それだけで実行を止めない（時刻表の更新を止めない）。鍵があれば運休の行だけでも作る
+ */
+export function ocrClientDecision(input: {
+  fileTargets: number
+  closureTargets: number
+  hasKey: boolean
+  dryRun: boolean
+  skipOcr: boolean
+}): OcrClientDecision {
+  const total = input.fileTargets + input.closureTargets
+  if (total === 0) return { action: 'none' }
+  if (input.hasKey && !input.skipOcr) return { action: 'create' }
+  if (input.fileTargets > 0 && !input.dryRun && !input.skipOcr) {
+    return {
+      action: 'fail',
+      message: `OCR 対象が ${input.fileTargets} 件ありますが GEMINI_API_KEY が設定されていません。ファイルは一切変更していません。`,
+    }
+  }
+  const cause = input.skipOcr ? 'SKIP_OCR=1 が指定された' : 'GEMINI_API_KEY が未設定の'
+  return { action: 'skip', message: `${cause}ため OCR をスキップしました（対象 ${total} 件）。` }
+}
+
 // ---------------------------------------------------------------------------
 // 読み取りの種類（プロンプト・スキーマ・応答の検証）
 // ---------------------------------------------------------------------------
@@ -848,7 +883,7 @@ export const CLOSURE_PROMPT = `あなたは福山大学スクールバスの掲�
    - 一部の便・時間帯・方面・乗り場だけの運休なら "partial"
    - 条件付き（天候や状況による等）、予定・可能性の告知、または判断できないなら "unclear"
 2. periods: 運休の日を、行に書かれた順に並べてください。
-   - 「～」「から…まで」で書かれた連続した期間は 1 件にし、start と end に両端の日付を入れる。1 日だけの日付は start と end に同じ日付を入れる。
+   - 「～」「－」「から…まで」「より…まで」で書かれた連続した期間は 1 件にし、start と end に両端の日付を入れる。1 日だけの日付は start と end に同じ日付を入れる。
    - start_year / end_year: 行に書かれた年（西暦）。書かれていなければ 0。書かれていない年を補わない。
    - start_month / start_day / end_month / end_day: 行に書かれた月と日。「1月3（日）」のように「日」の字が抜けていても日付として読む。
      月が省かれた日付（「8月13日～15日」の 15 日）は、前の日付と同じ月。

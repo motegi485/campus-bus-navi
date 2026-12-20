@@ -11,9 +11,22 @@
  */
 
 import { createHash } from 'node:crypto'
+import { z } from 'zod'
 import { CONFIG } from './config.js'
-import { findDateMatches, resolveDates, WEEKDAY_PAREN_RE, weekdayInParen, type RawDate } from './extractLinks.js'
-import type { ClosureOcrOutcome, OcrClient } from './ocr.js'
+import {
+  findDateMatches,
+  looseDateTokenRe,
+  RANGE_MARK_AT_END_RE,
+  RANGE_MARK_AT_START_RE,
+  rangeMarkRe,
+  resolveDates,
+  TILDE_RE,
+  WEEKDAY_PAREN_RE,
+  weekdayInParen,
+  type RawDate,
+  type RawDateMatch,
+} from './extractLinks.js'
+import { closureReadSchema, type ClosureOcrOutcome, type OcrClient } from './ocr.js'
 import { dayOfWeek, daysInclusive, eachDate, isAfter, isBefore, isRealDate, parseDate } from './time.js'
 import type { ClosureRead, StateClosureRead } from './types.js'
 
@@ -25,41 +38,43 @@ export function weekdayChar(date: string): string {
   return WEEKDAY_CHARS[dayOfWeek(date)]!
 }
 
-/** 波ダッシュ（U+FF5E / U+301C / ASCII）。TILDE_RE は置換・数え上げ用、TILDE_TEST は有無の判定用 */
-const TILDE_RE = /[～〜~]/g
-const TILDE_TEST = /[～〜~]/
-/** 行頭の記号（見出し・補足・注記） */
+/** 行頭の記号（見出し・補足・注記）。除いてから形と除外語を見る（お盆の実例は行頭が「→」） */
 const LEADING_MARK_RE = /^[●○◆◇■□→⇒※\s]+/
 /** 文の形を見るときに除く区切り（読点・句点・中黒・空白） */
 const SEPARATOR_RE = /[、。,.・\s]/g
-/**
- * 日付と記号を除いた残りの形（C2）。見出し＋（は）（全便）（臨時）運休（します 等）。
- * 見出しは数字を含まない 15 文字以内（下で別に検査する）
- */
-const RESIDUAL_RE = /^(.*?)(?:は)?(?:全便)?(?:臨時)?運休(?:します|です|となります|いたします)?$/
+/** 見出し（最初の日付より前）の文字数の上限。数字と範囲の記号は含めない */
 const HEADING_MAX_CHARS = 15
+/** 列挙の日付の間に許す区切り（読点・中黒・と・や・及び・空白）だけ */
+const ENUMERATION_GAP_RE = /^(?:[、，,・とや\s]|及び)*$/
+/** 範囲の 2 つの日付の間に許すもの（波ダッシュ 1 つだけ。から・まで・ダッシュ類は規則では読まず Gemini に回す） */
+const RANGE_GAP_RE = new RegExp(`^\\s*${TILDE_RE.source}\\s*$`)
+/** 最後の日付の後ろに許す述語（区切りを除いて見る）。（は）（全便・臨時）運休（します 等） */
+const PREDICATE_RE = /^(?:は)?(?:全便|臨時){0,2}運休(?:します|です|となります|いたします)?$/
 /** 列挙で自動にする日付の数の上限（C4） */
 const ENUMERATION_MAX_DATES = 10
 
 /**
- * 緩い形の日付の字句。月日（「日」の抜け・「/」区切りも拾う。年は「年」か「/」で区切られたものだけ）と、
- * 月の省かれた日（「8月13日～15日」の「15日」）。
- * 過去の注記かどうかの判定、要確認を人の指定で止めるかの判定（coverDates）、Gemini に回すかの判定にだけ使う。
- * 自動で運休にする日はここから決めない
+ * 運休の注記の年の解決に使う下限の日（今日 − 14 日）。張る上限が 14 日なので、今日も続いている注記の始まりはこれ以降にある。
+ * 年の書かれていない「12月28日（月）～1月3日（日）」が 1/1 に翌年の 12/28 へ外れないようにする（時刻表リンクの行は従来の読み方）
  */
-const looseTokenRe = () => /(?<!\d)(?:(?:(\d{4})\s*[年/]\s*)?(\d{1,2})\s*[月/]\s*(\d{1,2})(?!\d)|(\d{1,2})\s*日)/g
+function closureEarliest(today: string): string {
+  return parseDate(today).subtract(CONFIG.closureMaxDays, 'day').format('YYYY-MM-DD')
+}
+
+/** 運休の注記の日付の年を決める（resolveDates に closureEarliest を渡す） */
+function resolveClosureDates(raws: RawDate[], today: string): { dates: string[]; yearGuessed: boolean } {
+  return resolveDates(raws, today, closureEarliest(today))
+}
 
 /** 緩い形の日付の字句の数（月の無い日も 1 つと数える） */
 function looseTokenCount(line: string): number {
-  return (line.match(looseTokenRe()) ?? []).length
+  return (line.match(looseDateTokenRe()) ?? []).length
 }
 
-/** 緩い形で読んだ日付（月の省かれた日は前の日付の月。前に月が無ければ読まない）。年は resolveDates で決める */
+/** 緩い形で読んだ日付（月の省かれた日は前の日付の月。前に月が無ければ読まない）。年は resolveClosureDates で決める */
 function looseDates(line: string, today: string): string[] {
   const raws: RawDate[] = []
-  const re = looseTokenRe()
-  let m: RegExpExecArray | null
-  while ((m = re.exec(line)) !== null) {
+  for (const m of line.matchAll(looseDateTokenRe())) {
     if (m[4] !== undefined) {
       const prev = raws[raws.length - 1]
       if (prev) raws.push({ month: prev.month, day: Number(m[4]) })
@@ -68,12 +83,15 @@ function looseDates(line: string, today: string): string[] {
     raws.push({ ...(m[1] ? { year: Number(m[1]) } : {}), month: Number(m[2]), day: Number(m[3]) })
   }
   if (raws.length === 0) return []
-  return resolveDates(raws, today).dates
+  return resolveClosureDates(raws, today).dates
 }
 
-/** 行の中の波ダッシュの数 */
-function tildeCount(line: string): number {
-  return (line.match(TILDE_RE) ?? []).length
+/** 行の範囲の記号の数。始まりの「から」「より」と終わりの「まで」は対で 1 つと数える */
+function rangeMarkCount(line: string): number {
+  const marks = line.match(rangeMarkRe()) ?? []
+  const starts = marks.filter((m) => m === 'から' || m === 'より').length
+  const ends = marks.filter((m) => m === 'まで').length
+  return marks.length - starts - ends + Math.max(starts, ends)
 }
 
 /** 行に書かれた「運休」の数 */
@@ -83,16 +101,35 @@ function closureWordCount(line: string): number {
 
 /**
  * 要確認を人の指定で止めるかの判定に使う、今日以降の日。
- * 緩い形で読めた日付。日付がちょうど 2 つで波ダッシュが 1 つなら、その間の日もすべて含める
+ * 緩い形で読めた日付。日付がちょうど 2 つで範囲の記号があれば、その間の日もすべて含める
  * （範囲の両端だけが人の指定で埋まった状態では止めない）。読めない日付は数えない
  */
 export function coverDatesOf(line: string, today: string): string[] {
   const dates = looseDates(line, today).filter((d) => isRealDate(d))
   let all = dates
-  if (dates.length === 2 && tildeCount(line) === 1 && !isAfter(dates[0]!, dates[1]!)) {
+  if (dates.length === 2 && rangeMarkCount(line) > 0 && !isAfter(dates[0]!, dates[1]!)) {
     if (daysInclusive(dates[0]!, dates[1]!) <= CONFIG.periodMaxRangeDays) all = eachDate(dates[0]!, dates[1]!)
   }
   return [...new Set(all)].filter((d) => !isBefore(d, today)).sort()
+}
+
+/**
+ * 書き方の形（C2・C4）。見出しは最初の日付より前だけ（数字・範囲の記号なし、15 文字以内）。
+ * 日付の間は、区切りだけ（列挙）か波ダッシュ 1 つ（2 つの日付の範囲）。最後の日付の後ろは述語だけ。
+ * 合わなければ理由を返す（書き方の崩れ。Gemini に回す候補）
+ */
+function arrangementOf(body: string, matches: RawDateMatch[]): { kind: 'single' | 'range' | 'enumeration' } | { reason: string } {
+  const shapeNg = { reason: '決まった書き方（日付＋「は運休します」など）に合いません' }
+  if (matches.length === 0) return shapeNg
+  const heading = body.slice(0, matches[0]!.index).replace(SEPARATOR_RE, '')
+  if (heading.length > HEADING_MAX_CHARS || /\d/.test(heading) || rangeMarkRe().test(heading)) return shapeNg
+  const last = matches[matches.length - 1]!
+  if (!PREDICATE_RE.test(body.slice(last.index + last.length).replace(SEPARATOR_RE, ''))) return shapeNg
+  const gaps = matches.slice(1).map((m, i) => body.slice(matches[i]!.index + matches[i]!.length, m.index))
+  if (gaps.length === 0) return { kind: 'single' }
+  if (gaps.length === 1 && RANGE_GAP_RE.test(gaps[0]!)) return { kind: 'range' }
+  if (matches.length <= ENUMERATION_MAX_DATES && gaps.every((gap) => ENUMERATION_GAP_RE.test(gap))) return { kind: 'enumeration' }
+  return { reason: '日付の並びが決まった形（1 日・波ダッシュの範囲・区切りだけの列挙）に合いません' }
 }
 
 /** 規則（C1〜C8）での判定の結果 */
@@ -117,15 +154,25 @@ export function judgeByRule(line: string, today: string): RuleResult {
   if (loose.length > 0 && loose.every((d) => isBefore(d, today))) return { kind: 'past' }
 
   const unconfirmed = (reason: string, irregular = false): RuleResult => ({ kind: 'unconfirmed', reason, irregular })
+  // 行頭の記号を除いた文。除外語・形はこれで見る
+  const body = line.replace(LEADING_MARK_RE, '')
 
   // C1: 「運休」がちょうど 1 回
-  if (closureWordCount(line) !== 1) return unconfirmed('「運休」が 2 回以上書かれています')
-  // C3: 一部の便・条件・時刻・予定を表す語
-  const excluded = line.replace(/全便/g, '').match(CONFIG.closureExcludePattern)
+  if (closureWordCount(body) !== 1) return unconfirmed('「運休」が 2 回以上書かれています')
+  // C3: 一部の便・条件・時刻・予定・取消・否定・訂正・ほかの運行を表す語
+  const excluded = body.replace(/全便/g, '').match(CONFIG.closureExcludePattern)
   if (excluded) return unconfirmed(`一部の便・条件・時刻・予定を表す語（${excluded[0]}）があります`)
+  // 範囲の記号で始まる・終わる（「1月3日（日）は運休」の前の行が「※12月28日（月）～」。extractLinks.ts が記号を付けて渡す）
+  if (RANGE_MARK_AT_START_RE.test(body) || RANGE_MARK_AT_END_RE.test(body)) {
+    return unconfirmed('行が範囲の記号で始まる・終わるため、前の行から続く範囲の可能性があります')
+  }
+  // 「運休」の後ろに別の日付・数字が続く（「…は運休します。1月4日から…」）。運休でない日が同じ行にある
+  if (/\d/.test(body.slice(body.indexOf(CONFIG.closureKeyword)))) {
+    return unconfirmed('「運休」の後ろに別の日付・数字があります（運休でない日が同じ行に書かれている可能性）')
+  }
 
-  const matches = findDateMatches(line)
-  const { dates: resolved, yearGuessed } = resolveDates(matches, today)
+  const matches = findDateMatches(body)
+  const { dates: resolved, yearGuessed } = resolveClosureDates(matches, today)
 
   // 規則で読めた日付だけで分かる誤り（実在しない日・曜日の食い違い）。書き方が崩れていても、これがあれば要確認
   const invalid = resolved.filter((d) => !isRealDate(d))
@@ -139,35 +186,10 @@ export function judgeByRule(line: string, today: string): RuleResult {
     )
   }
 
-  // C2: 日付・曜日の括弧・波ダッシュ・行頭の記号・区切りを除いた残りが決まった形
-  let residual = ''
-  let cursor = 0
-  for (const m of matches) {
-    residual += line.slice(cursor, m.index)
-    cursor = m.index + m.length
-  }
-  residual += line.slice(cursor)
-  residual = residual.replace(LEADING_MARK_RE, '').replace(TILDE_RE, '').replace(SEPARATOR_RE, '')
-  const shape = RESIDUAL_RE.exec(residual)
-  const heading = shape?.[1] ?? ''
-  const shapeOk = shape !== null && heading.length <= HEADING_MAX_CHARS && !/\d/.test(heading)
-
-  // C4: 日付の並び（1 日 / 波ダッシュを挟む 2 つの範囲 / 波ダッシュなしの列挙）
-  const tildes = tildeCount(line)
-  const isRange = matches.length === 2 && tildes === 1
-  const tildeBetween =
-    isRange && TILDE_TEST.test(line.slice(matches[0]!.index + matches[0]!.length, matches[1]!.index))
-  const arrangementOk =
-    (matches.length === 1 && tildes === 0) ||
-    (isRange && tildeBetween) ||
-    (matches.length >= 2 && matches.length <= ENUMERATION_MAX_DATES && tildes === 0)
-
-  if (!shapeOk || !arrangementOk) {
-    return unconfirmed(
-      shapeOk ? '日付の並びが決まった形（1 日・範囲・列挙）に合いません' : '決まった書き方（日付＋「は運休します」など）に合いません',
-      true,
-    )
-  }
+  // C2・C4: 書き方の形（見出し・日付の並び・述語）。外れたら書き方の崩れ（irregular）
+  const arrangement = arrangementOf(body, matches)
+  if ('reason' in arrangement) return unconfirmed(arrangement.reason, true)
+  const isRange = arrangement.kind === 'range'
 
   // C5: 範囲の向き
   if (isRange && isAfter(resolved[0]!, resolved[1]!)) {
@@ -206,18 +228,40 @@ function parenWeekdays(line: string): (string | undefined)[] {
 /**
  * Gemini に回す行か。規則で外れた理由が文の形（C2）か日付の並び（C4）だけで（irregular）、
  * 緩い形の日付の字句（月の無い日を含む）の数と、曜日の字のある括弧の数が同じ（1 つ以上）。
- * 曜日の書かれていない日付がある行は、答えを曜日で裏付けられないので回さず、要確認のメールにする（2026-12-20 ユーザー決定）
+ * 曜日の書かれていない日付がある行は、答えを曜日で裏付けられないので回さず、要確認のメールにする（2026-12-20 ユーザー決定）。
+ * 範囲の記号があるのに日付が 1 つだけの行（「12月28日（月）から運休」）は、閉じた範囲として裏付けられない（G2・G3 で必ず落ちる）ので回さない
  */
 function isReadableLine(line: string, rule: RuleResult): boolean {
   if (rule.kind !== 'unconfirmed' || !rule.irregular) return false
   const weekdays = parenWeekdays(line)
   const tokens = looseTokenCount(line)
+  if (tokens < 2 && rangeMarkCount(line) > 0) return false
   return tokens > 0 && weekdays.length === tokens && weekdays.every((w) => w !== undefined)
 }
 
 /** 控えのキー（正規化した行の SHA-256） */
 export function closureLineKey(line: string): string {
   return createHash('sha256').update(line).digest('hex')
+}
+
+/** 控え 1 件の形（Gemini の応答の形 ＋ 行と読んだ時刻） */
+const stateClosureReadSchema = closureReadSchema.extend({ line: z.string(), read_at: z.string() })
+
+/**
+ * 控え（state.closure_reads）のうち形の正しいものだけを返す。手で壊した・形の違う控え（periods が null など）で
+ * 判定が例外になり実行全体が止まらないよう、使う前に確かめる。合わない控えは使わず、捨てて読み直す（dropped はそのキー）
+ */
+export function usableClosureReads(cache: unknown): { reads: Record<string, StateClosureRead>; dropped: string[] } {
+  const reads: Record<string, StateClosureRead> = {}
+  const dropped: string[] = []
+  if (cache === undefined || cache === null) return { reads, dropped }
+  if (typeof cache !== 'object' || Array.isArray(cache)) return { reads, dropped: ['(closure_reads)'] }
+  for (const [key, value] of Object.entries(cache)) {
+    // 書き出す state の形を変えないよう、通った控えは元の値のまま使う
+    if (stateClosureReadSchema.safeParse(value).success) reads[key] = value as StateClosureRead
+    else dropped.push(key)
+  }
+  return { reads, dropped }
 }
 
 /** 期間 1 件の日付（1 日だけなら 1 つ、範囲なら始まりと終わりの 2 つ） */
@@ -257,9 +301,10 @@ export type ClosureCheck = { ok: true; dates: string[] } | { ok: false; reason: 
  * すべて満たしたときだけ、張る日（注記の全日。今日より前の日を含む）を返す。
  *   G1: kind が all_day で、期間が 1〜10 件
  *   G2: 答えの年（書かれた場合）・月・日の数字の列が、行の数字と過不足なく順に一致する（作り話・取りこぼしを落とす）
- *   G3: 範囲として答えたのは、行に「～」「から」「まで」があるときだけ。あるのに範囲が無いのも落とす。範囲の数は記号の数まで
+ *   G3: 範囲として答えたのは、行に範囲の記号（波ダッシュ・ダッシュ類・から・より・まで）があるときだけ。
+ *       あるのに範囲が無いのも落とす。範囲の数は記号の数まで
  *   G4: 行の曜日の括弧の数が答えの日付の数と同じで、順に、答えの曜日・括弧の曜日・実際の曜日が一致する
- *   G5: 実在日・始まり ≦ 終わり・日数の上限（14 日）・今日から 183 日以内（年は書かれていなければ resolveDates で決め、G4 の曜日で裏付ける）
+ *   G5: 実在日・始まり ≦ 終わり・日数の上限（14 日）・今日から 183 日以内（年は書かれていなければ resolveClosureDates で決め、G4 の曜日で裏付ける）
  */
 export function verifyClosureRead(line: string, read: ClosureRead, today: string): ClosureCheck {
   const fail = (reason: string): ClosureCheck => ({ ok: false, reason })
@@ -272,15 +317,14 @@ export function verifyClosureRead(line: string, read: ClosureRead, today: string
   // G2
   const lineNumbers = (line.match(/\d+/g) ?? []).map(Number)
   if (!numbersMatch(lineNumbers, flat)) return fail('答えの日付の数字が、行に書かれた数字と一致しません')
-  // G3
-  const tildes = tildeCount(line)
-  const markers = tildes + Math.max(line.split('から').length - 1, line.split('まで').length - 1)
+  // G3（範囲の記号は規則と同じ定義。extractLinks.ts の rangeMarkRe）
+  const markers = rangeMarkCount(line)
   const ranges = ends.filter((e) => e.length === 2).length
   if (markers === 0 && ranges > 0) return fail('行に範囲を表す記号が無いのに、範囲として読んでいます')
   if (markers > 0 && ranges === 0) return fail('行に範囲を表す記号があるのに、範囲として読んでいません')
   if (ranges > markers) return fail('範囲の数が、行の範囲を表す記号の数より多いです')
   // G5（年の解決と実在日）
-  const resolved = resolveDates(
+  const resolved = resolveClosureDates(
     flat.map((d) => ({ ...(d.year !== 0 ? { year: d.year } : {}), month: d.month, day: d.day })),
     today,
   ).dates
@@ -352,16 +396,13 @@ export interface ClosureNote {
 
 /**
  * Gemini で読む必要がある行（Gemini に回す書き方で、使える控えが無い。過ぎた注記は除く）。
- * index.ts が読み取りの対象の数に入れ、イベントの画像の後・学年暦の前に読む
+ * index.ts がイベントの画像の後・学年暦の前に読む（AC-5 の読み取り対象の数には入れない。ocr.ts の ocrClientDecision）
  */
-export function closureReadTargets(
-  lines: string[],
-  cache: Record<string, StateClosureRead> | undefined,
-  today: string,
-): string[] {
+export function closureReadTargets(lines: string[], cache: unknown, today: string): string[] {
+  const { reads } = usableClosureReads(cache)
   return lines.filter((line) => {
     if (!isReadableLine(line, judgeByRule(line, today))) return false
-    return cache?.[closureLineKey(line)]?.line !== line
+    return reads[closureLineKey(line)]?.line !== line
   })
 }
 
@@ -373,9 +414,10 @@ export function closureReadTargets(
 export function judgeClosureLines(
   lines: string[],
   today: string,
-  reads: { cache?: Record<string, StateClosureRead>; results?: ClosureReadResults } = {},
+  reads: { cache?: unknown; results?: ClosureReadResults } = {},
 ): ClosureNote[] {
   const notes: ClosureNote[] = []
+  const cache = usableClosureReads(reads.cache).reads
   for (const line of lines) {
     const rule = judgeByRule(line, today)
     if (rule.kind === 'past') continue
@@ -391,7 +433,7 @@ export function judgeClosureLines(
     }
 
     const key = closureLineKey(line)
-    const cached = reads.cache?.[key]
+    const cached = cache[key]
     const fresh = reads.results?.fresh.get(key)
     const record = fresh?.record ?? (cached?.line === line ? cached : undefined)
     if (!record) {
@@ -464,20 +506,18 @@ export async function readClosureLines(
 }
 
 /**
- * 控えの更新（rejected_images と同じ寿命）。今回の候補の行に無い控えは捨て、今回読めた分を足す。
- * ページからリンクを 1 件も抽出できなかった回（extractionHealthy が false）は、行が消えたと判断できないので捨てない
+ * 控えの更新（rejected_images と同じ寿命）。今回の候補の行に無い控えと形の合わない控えは捨て、今回読めた分を足す。
+ * ページからリンクを 1 件も抽出できなかった回は extractLinks が例外を投げて実行が止まるので、ここには来ない
  */
 export function nextClosureReads(
-  prev: Record<string, StateClosureRead> | undefined,
+  prev: unknown,
   lines: string[],
   results: ClosureReadResults | undefined,
-  extractionHealthy: boolean,
 ): Record<string, StateClosureRead> | undefined {
   const present = new Set(lines.map(closureLineKey))
   const next: Record<string, StateClosureRead> = {}
-  for (const [key, record] of Object.entries(prev ?? {})) {
-    if (extractionHealthy && !present.has(key)) continue
-    next[key] = record
+  for (const [key, record] of Object.entries(usableClosureReads(prev).reads)) {
+    if (present.has(key)) next[key] = record
   }
   for (const [key, { record }] of results?.fresh ?? []) next[key] = record
   const keys = Object.keys(next).sort()

@@ -18,7 +18,7 @@ const BLOCK_TAGS = new Set(['p', 'li', 'td', 'th', 'div', 'section', 'h1', 'h2',
  */
 const dateRe = (): RegExp => /(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日/g
 /** 波ダッシュ: U+FF5E（実測）/ U+301C / ASCII チルダ */
-const TILDE_RE = /[～〜~]/
+export const TILDE_RE = /[～〜~]/
 /**
  * 曜日の括弧。`（土）` だけでなく `（月・祝）` のような複数文字も対象にする。
  * 1 文字だけを対象にしていた頃は、10/12 の行ラベルが「（月 祝）」という残骸になっていた（2026-10-03）。
@@ -39,18 +39,35 @@ const NOTE_LINE_RE = /^[→⇒※]/
 const MAX_GROUP_LINES = 5
 
 /**
- * 運休の注記の候補に使う、緩い月日の形（FR-2 の 7【v1.33】）。「日」が抜けた「1月3（日）」や「12/28」も拾う。
- * 候補を見つけるためだけに使い、時刻表リンクの行の日付の読み方（dateRe）は変えない
+ * 運休の注記に使う、緩い形の日付の字句（FR-2 の 7【v1.33】）。月日（「日」が抜けた「1月3（日）」や「12/28」も拾う。
+ * 年は「年」か「/」で区切られたものだけ）と、月の省かれた日（「8月13日～15日」の「15日」。グループ 4）。
+ * 候補を見つけること・過ぎた注記の判定・Gemini に回すかの判定にだけ使い、時刻表リンクの行の日付の読み方（dateRe）は変えない。
+ * lastIndex の共有事故を避けるため、使うたびに新しいインスタンスを作る
  */
-const LOOSE_MONTH_DAY_RE = /\d{1,2}\s*[月/]\s*\d{1,2}/
+export const looseDateTokenRe = (): RegExp =>
+  /(?<!\d)(?:(?:(\d{4})\s*[年/]\s*)?(\d{1,2})\s*[月/]\s*(\d{1,2})(?!\d)|(\d{1,2})\s*日)/g
 
 /**
- * 運休の注記の候補か（FR-2 の 7【v1.33】）。「運休」を含み、緩い形の月日がある行。
+ * 範囲を表す記号（運休の注記。規則・Gemini の答えの裏付け・前の行から続く範囲の検査で同じ定義を使う。v1.33）。
+ * 波ダッシュ、ダッシュ類（－ ― ‐ - ー — – −。数字・「日」・曜日の括弧の直後のものだけ。「スクールバス」の長音を数えない）、
+ * から・より・まで
+ */
+const RANGE_MARK_SOURCE = String.raw`[～〜~]|(?<=[\d日）)]\s*)[－―‐\-ー—–−]|から|より|まで`
+/** 範囲の記号を数える・探す（g） */
+export const rangeMarkRe = (): RegExp => new RegExp(RANGE_MARK_SOURCE, 'g')
+/** 範囲の記号で終わる行（後ろの句読点・空白は除いて見る）。グループ 1 が記号 */
+export const RANGE_MARK_AT_END_RE = new RegExp(`(${RANGE_MARK_SOURCE})[\\s。、，,.]*$`)
+/** 範囲の記号で始まる行（行頭なので、ダッシュ類は前の字を問わない） */
+export const RANGE_MARK_AT_START_RE = /^(?:[～〜~－―‐\-ー—–−]|から|より|まで)/
+
+/**
+ * 運休の注記の候補か（FR-2 の 7【v1.33】）。「運休」を含み、緩い形の月日（月の無い日だけの行は除く）がある行。
  * 過去の日付だけの行も候補にする（「日」の抜けで終わりの日を読めない注記が、期間の途中で候補から落ちないため）。
  * 自動で運休にするかの判定は closureNotes.ts が行う
  */
 export function isClosureCandidate(normalized: string): boolean {
-  return normalized.includes(CONFIG.closureKeyword) && LOOSE_MONTH_DAY_RE.test(normalized)
+  if (!normalized.includes(CONFIG.closureKeyword)) return false
+  return [...normalized.matchAll(looseDateTokenRe())].some((m) => m[2] !== undefined)
 }
 
 // ---------------------------------------------------------------------------
@@ -207,9 +224,10 @@ function groupWithPrecedingLines(
     if (!line || line.hasAnchor) return null
     const normalized = normalizeLineText(line.text)
     if (normalized === '' || NOTE_LINE_RE.test(normalized)) return null
-    // 運休の告知（「2026年10月3日（土） 臨時運休」など。記号の有無を問わない）は別の告知。
-    // 取り込むと運休日にイベントダイヤを張る（下の日付入りの ● 行と同じ理由。v1.33）
-    if (normalized.includes(CONFIG.closureKeyword)) return null
+    // 運休の注記の候補の行（「2026年10月3日（土） 臨時運休」など。記号の有無を問わない）は別の告知。
+    // 取り込むと運休日にイベントダイヤを張る（下の日付入りの ● 行と同じ理由。v1.33）。
+    // 日付の無い見出し（「● 運休と特別ダイヤのお知らせ」）では止めない（リンク行の読み方を変えない）
+    if (isClosureCandidate(normalized)) return null
     if (BULLET_RE.test(normalized)) {
       // 見出しは行事名の行。日付入りの ● 行（「● 10月20日（火）は運休します」等）は
       // 別の告知とみなし、その日付を取り込まない（運休日にイベントダイヤを張る事故の防止）
@@ -253,7 +271,9 @@ function futureDatesInLine(normalized: string, today: string): string[] {
  *
  * 【v1.33】同じ走査で、運休の注記の候補（isClosureCandidate）も集める。記号（●・→・※・なし）を問わない。
  * 候補になった行は possible_missed_dates にしない（同じ行が 2 つの警告になるのを避ける。
- * 運休の注記の判定と警告は closureNotes.ts と plan.ts が行う）
+ * 運休の注記の判定と警告は closureNotes.ts と plan.ts が行う）。
+ * 直前の行（アンカーの無い行・区間）が範囲の記号で終わるとき（「※12月28日（月）～」の次の「1月3日（日）は運休します」）は、
+ * 前の行から続く範囲の可能性があるので、その記号を候補の行の頭に付けて渡す（closureNotes.ts は範囲の記号で始まる行を要確認にする）
  */
 function findUnusedDateLines(
   $: cheerio.CheerioAPI,
@@ -263,10 +283,17 @@ function findUnusedDateLines(
 ): { unused: string[]; closureLines: string[] } {
   const unused: string[] = []
   const closureLines: string[] = []
-  const check = (text: string): void => {
-    const normalized = normalizeLineText(text)
+  /** 直前の行（アンカーを含む行の後は null） */
+  let previous: string | null = null
+  const check = (text: string | null): void => {
+    const before = previous
+    previous = text === null ? null : normalizeLineText(text)
+    if (previous === null) return
+    const normalized = previous
     if (isClosureCandidate(normalized)) {
-      if (!closureLines.includes(normalized)) closureLines.push(normalized)
+      const carried = before?.match(RANGE_MARK_AT_END_RE)?.[1]
+      const line = carried ? `${carried} ${normalized}` : normalized
+      if (!closureLines.includes(line)) closureLines.push(line)
       return
     }
     if (futureDatesInLine(normalized, today).length > 0) unused.push(normalized)
@@ -274,19 +301,24 @@ function findUnusedDateLines(
 
   for (const box of $(CONFIG.announceBoxSelector).toArray() as Element[]) {
     if (usedNodes.has(box)) continue // md-box 直下のアンカーで、ボックス全体を lineText に使った
+    previous = null
     for (const node of box.children as AnyNode[]) {
-      if (isIgnorableNode(node) || usedNodes.has(node)) continue
+      if (isIgnorableNode(node)) continue
       if (multiAnchorBlocks.has(node)) {
         for (const segment of ($(node as Element).html() ?? '').split(/<br\s*\/?>/i)) {
           const $seg = cheerio.load(`<div>${segment}</div>`)
-          if ($seg('a').length > 0) continue
-          check($seg('div').first().text())
+          check($seg('a').length > 0 ? null : $seg('div').first().text())
         }
         continue
       }
       const line = nodeLine($, node)
-      if (!line || line.hasAnchor) continue
-      check(line.text)
+      if (!line || line.hasAnchor) {
+        previous = null
+        continue
+      }
+      // リンクの適用日に使った行（まとめた日付の行）は、直前の行としてだけ数える
+      if (usedNodes.has(node)) previous = normalizeLineText(line.text)
+      else check(line.text)
     }
   }
   return { unused, closureLines }
@@ -504,11 +536,18 @@ export function findRawDates(normalized: string): RawDate[] {
  * - 先頭の日付: 年が無ければ現在 JST 年を補い、today-180日 より過去なら +1 年 →【年推定】フラグ
  * - 2つ目以降 : 年が無ければ先頭と同年。それでも先頭より前なら +1 年
  *               （これは規則で一意に決まるので推定フラグは立てない）
+ * earliest を渡すと、先頭の日付は「earliest の年。earliest より前なら +1 年」にする（運休の注記。v1.33。
+ * 年の書かれていない年またぎの注記が 1/1 に翌年へ外れないよう、今日 − 14 日を渡す）。
+ * 渡さなければ従来どおり（時刻表リンクの行の読み方は変えない）
  */
-export function resolveDates(raws: RawDate[], today: string = todayJst()): { dates: string[]; yearGuessed: boolean } {
+export function resolveDates(
+  raws: RawDate[],
+  today: string = todayJst(),
+  earliest?: string,
+): { dates: string[]; yearGuessed: boolean } {
   const dates: string[] = []
   let yearGuessed = false
-  const threshold = parseDate(today).subtract(180, 'day')
+  const threshold = earliest ? parseDate(earliest) : parseDate(today).subtract(180, 'day')
 
   raws.forEach((raw, i) => {
     if (raw.year !== undefined) {
@@ -517,7 +556,7 @@ export function resolveDates(raws: RawDate[], today: string = todayJst()): { dat
     }
     if (i === 0 || dates.length === 0) {
       yearGuessed = true
-      let year = parseDate(today).year()
+      let year = (earliest ? threshold : parseDate(today)).year()
       let candidate = formatDate(year, raw.month, raw.day)
       if (parseDate(candidate).isBefore(threshold, 'day')) {
         year += 1

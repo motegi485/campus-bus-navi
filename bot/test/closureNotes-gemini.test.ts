@@ -11,6 +11,7 @@ import {
   judgeClosureLines,
   nextClosureReads,
   readClosureLines,
+  usableClosureReads,
   verifyClosureRead,
   type ClosureReadResults,
   type ClosureReader,
@@ -91,6 +92,66 @@ describe('Gemini の答えの裏付け（verifyClosureRead）', () => {
     ['今日から 183 日より先', '※ 2027年8月13（金）は運休します', allDay(p([2027, 8, 13, '金']))],
   ])('%s は張らない', (_name, line, read) => {
     expect(verifyClosureRead(line, read as ClosureRead, TODAY).ok).toBe(false)
+  })
+})
+
+// 見直しの指摘 1: 規則と Gemini で範囲の記号の定義を揃える（波ダッシュ・ダッシュ類・から・より・まで）
+describe('範囲の記号（G3）', () => {
+  const RANGE = allDay(p([0, 12, 28, '月'], [0, 1, 3, '日']))
+  const LIST = allDay(p([0, 12, 28, '月']), p([0, 1, 3, '日']))
+  it.each([
+    ['から…まで', '※ 12月28日（月）から1月3日（日）まで運休'],
+    ['より…まで', '※ 12月28日（月）より1月3日（日）まで運休'],
+    ['全角ダッシュ', '※ 12月28日（月）－1月3日（日）は運休'],
+    ['ダッシュ', '※ 12月28日（月）―1月3日（日）は運休'],
+    ['ハイフン', '※ 12月28日（月）-1月3日（日）は運休'],
+    ['長音', '※ 12月28日（月）ー1月3日（日）は運休'],
+    ['em ダッシュ', '※ 12月28日（月）—1月3日（日）は運休'],
+  ])('%s: 規則では読まずに Gemini に回し、範囲の答えだけを通す', (_name, line) => {
+    expect(closureReadTargets([line], undefined, TODAY)).toEqual([line])
+    expect(verifyClosureRead(line, RANGE, TODAY)).toEqual({ ok: true, dates: NEW_YEAR_DAYS })
+    expect(verifyClosureRead(line, LIST, TODAY).ok).toBe(false)
+  })
+
+  it('範囲の記号があるのに日付が 1 つだけの行（終わりの無い範囲）は Gemini に回さない（裏付けられず枠を使うだけ）', () => {
+    for (const line of ['12月28日（月）から運休', '12月28日（月）まで運休', '12月28日（月）から当面の間運休']) {
+      expect(closureReadTargets([line], undefined, TODAY)).toEqual([])
+      expect(judgeClosureLines([line], TODAY)[0]!.status).toBe('unconfirmed')
+    }
+  })
+
+  it('見出しの「スクールバス」の長音は範囲の記号に数えない（列挙の答えを通す）', () => {
+    const line = '※スクールバス 12月28日（月）、1月3（日）は運休'
+    expect(verifyClosureRead(line, LIST, TODAY)).toEqual({ ok: true, dates: ['2026-12-28', '2027-01-03'] })
+  })
+})
+
+// 見直しの指摘 4: 運休の日と通常の日が同じ行にある行は Gemini に回さない（G2 は誤った答えだけを通すため）
+describe('運休でない日が同じ行にある行', () => {
+  it.each([
+    ['通常運行', '12月28日（月）～1月3日（日）は運休します。1月4日（月）から通常運行します。'],
+    ['運休の後ろに日付', '※年末年始 2026年12月28日（月）～2027年1月3（日）は運休 1月4日（月）は授業日'],
+    ['<br> で連結された行', '※年末年始 12月28日（月）～1月3（日）は運休します。1月4日（月）より平常どおり'],
+  ])('%s: Gemini に回さず要確認', (_name, line) => {
+    expect(closureReadTargets([line], undefined, TODAY)).toEqual([])
+    const [note] = judgeClosureLines([line], TODAY)
+    expect(note).toMatchObject({ status: 'unconfirmed' })
+  })
+})
+
+// 見直しの指摘 3: 年の書かれていない年またぎの注記（Gemini の控えの経路）
+describe('年の書かれていない年またぎの注記を控えから張る', () => {
+  const line = '※ 12月28日（月）～1月3（日）は運休します。'
+  const read = allDay(p([0, 12, 28, '月'], [0, 1, 3, '日']))
+  const cache = { [closureLineKey(line)]: { line, ...read, read_at: 'x' } }
+  it.each(['2026-12-20', '2026-12-31', '2027-01-01', '2027-01-03'])('%s: 12/28〜1/3 を張り続ける', (today) => {
+    expect(judgeClosureLines([line], today, { cache })).toEqual([
+      expect.objectContaining({ status: 'confirmed', dates: NEW_YEAR_DAYS, via: 'gemini_cached' }),
+    ])
+  })
+  it.each(['2027-01-04', '2027-01-10'])('%s: 何も出さない', (today) => {
+    expect(judgeClosureLines([line], today, { cache })).toEqual([])
+    expect(closureReadTargets([line], undefined, today)).toEqual([])
   })
 })
 
@@ -225,18 +286,46 @@ describe('控えの寿命（nextClosureReads）', () => {
 
   it('ページから消えた行の控えを捨て、今回読めた分を足す。空なら undefined', () => {
     const fresh = new Map([[closureLineKey('C'), { record: record('C'), majority: false }]])
-    expect(Object.values(nextClosureReads(prev, ['A', 'C'], { fresh, failures: new Map() }, true) ?? {}).map((r) => r.line).sort()).toEqual([
+    expect(Object.values(nextClosureReads(prev, ['A', 'C'], { fresh, failures: new Map() }) ?? {}).map((r) => r.line).sort()).toEqual([
       'A',
       'C',
     ])
-    expect(nextClosureReads(prev, [], undefined, true)).toBeUndefined()
-  })
-
-  it('リンクを 1 件も抽出できなかった回は捨てない', () => {
-    expect(nextClosureReads(prev, [], undefined, false)).toEqual(prev)
+    expect(nextClosureReads(prev, [], undefined)).toBeUndefined()
   })
 
   it('古い state（控えが無い）を読める', () => {
-    expect(nextClosureReads(undefined, ['A'], undefined, true)).toBeUndefined()
+    expect(nextClosureReads(undefined, ['A'], undefined)).toBeUndefined()
+  })
+
+  it('形の合わない控えは捨てる（元の値の形はそのまま残す）', () => {
+    const broken = { ...prev, [closureLineKey('D')]: { line: 'D', kind: 'all_day', periods: null, read_at: 'x' } }
+    expect(nextClosureReads(broken, ['A', 'D'], undefined)).toEqual({ [closureLineKey('A')]: record('A') })
+  })
+})
+
+// 見直しの指摘 7: 壊れた控え（periods が null・[null]、控えそのものが配列）で例外にならず、捨てて読み直す
+describe('壊れた控え（usableClosureReads）', () => {
+  const key = closureLineKey(NEW_YEAR)
+  it.each([
+    ['periods が null', { line: NEW_YEAR, kind: 'all_day', periods: null, read_at: 'x' }],
+    ['periods が [null]', { line: NEW_YEAR, kind: 'all_day', periods: [null], read_at: 'x' }],
+    ['kind が無い', { line: NEW_YEAR, periods: [], read_at: 'x' }],
+    ['月が文字列', { line: NEW_YEAR, kind: 'all_day', periods: [{ ...GOOD.periods[0]!, start_month: '12' }], read_at: 'x' }],
+    ['控えが null', null],
+  ])('%s: 判定は例外にならず要確認、Gemini で読み直す対象にする', (_name, value) => {
+    const cache = { [key]: value }
+    expect(() => judgeClosureLines([NEW_YEAR], TODAY, { cache })).not.toThrow()
+    expect(judgeClosureLines([NEW_YEAR], TODAY, { cache })[0]).toMatchObject({
+      status: 'unconfirmed',
+      reason: expect.stringContaining('読み取りを行っていません'),
+    })
+    expect(closureReadTargets([NEW_YEAR], cache, TODAY)).toEqual([NEW_YEAR])
+    expect(usableClosureReads(cache)).toEqual({ reads: {}, dropped: [key] })
+  })
+
+  it('控え全体が配列・文字列でも例外にならない', () => {
+    expect(usableClosureReads([GOOD]).reads).toEqual({})
+    expect(usableClosureReads('x').reads).toEqual({})
+    expect(closureReadTargets([NEW_YEAR], [GOOD], TODAY)).toEqual([NEW_YEAR])
   })
 })

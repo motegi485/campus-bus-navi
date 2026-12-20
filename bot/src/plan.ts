@@ -17,7 +17,13 @@ import {
   MANAGED_CATEGORIES,
   type CalendarResult,
 } from './calendar.js'
-import { judgeClosureLines, nextClosureReads, type ClosureNote, type ClosureReadResults } from './closureNotes.js'
+import {
+  judgeClosureLines,
+  nextClosureReads,
+  usableClosureReads,
+  type ClosureNote,
+  type ClosureReadResults,
+} from './closureNotes.js'
 import { CONFIG } from './config.js'
 import { pruneEvents, type ChangeDecision } from './detectChanges.js'
 import { readTimetable as readTimetableFromRepo, timetableExists as timetableExistsInRepo } from './files.js'
@@ -589,6 +595,15 @@ export function buildPlan(input: PlanInput): PlanOutput {
     ...Object.values(nextState.events ?? {}).flatMap((entry) => entry.dates),
     ...input.decisions.filter((d) => d.link.kind === 'event').flatMap((d) => d.link.dates ?? []),
   ])
+  // 形の合わない控え（手で壊した等）は使わずに捨て、翌日以降に読み直す（読み直すので info で足りる）
+  const droppedReads = usableClosureReads(input.state.closure_reads).dropped
+  if (droppedReads.length > 0) {
+    warnings.push({
+      level: 'info',
+      code: 'closure_read_discarded',
+      message: `運休の注記の控え（state.closure_reads）に形の合わないものが ${droppedReads.length} 件あったため、使わずに捨てました（Gemini で読み直します）。`,
+    })
+  }
   const closureNotes: ClosureNoteResult[] = judgeClosureLines(input.closureLines ?? [], input.today, {
     ...(input.state.closure_reads ? { cache: input.state.closure_reads } : {}),
     ...(input.closureReads ? { results: input.closureReads } : {}),
@@ -730,12 +745,7 @@ export function buildPlan(input: PlanInput): PlanOutput {
 
   // 運休の注記を Gemini で読んだ控え。候補の行を渡されなかった呼び出しでは触らない
   if (input.closureLines) {
-    const reads = nextClosureReads(
-      input.state.closure_reads,
-      input.closureLines,
-      input.closureReads,
-      input.extractionHealthy ?? true,
-    )
+    const reads = nextClosureReads(input.state.closure_reads, input.closureLines, input.closureReads)
     if (reads) nextState.closure_reads = reads
     else delete nextState.closure_reads
   }
