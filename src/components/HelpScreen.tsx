@@ -127,7 +127,7 @@ export function HelpScreen({ open, onClose }: Props) {
 
         {/* バナー */}
         <div style={{ background: 'var(--ui-accent-grad)', borderRadius: 20, padding: '25px 20px', color: '#fff', textAlign: 'center' }}>
-          <div style={{ fontSize: fs(20), fontWeight: 800, marginBottom: 4 }}>スクールバス時刻表</div>
+          <div style={{ fontSize: fs(20), fontWeight: 800, marginBottom: 4 }}>バスNAVI</div>
           <div style={{ fontSize: fs(12), color: 'rgba(255,255,255,.8)' }}>ver {__APP_VERSION__}</div>
         </div>
 
@@ -145,6 +145,19 @@ export function HelpScreen({ open, onClose }: Props) {
                 onToggle={() => toggleFaq(i)}
               />
             ))}
+          </div>
+        </div>
+
+        {/* このアプリについて — 非公式であること・出典・外部サービス（README の権利・外部サービスの節と揃える） */}
+        <div>
+          <div style={{ fontSize: fs(11), fontWeight: 700, color: 'var(--text-muted)', letterSpacing: '1.1px', textTransform: 'uppercase', padding: '0 4px 8px' }}>このアプリについて</div>
+          <div style={{ background: 'var(--bg-card)', borderRadius: 20, padding: 20, boxShadow: 'inset 0 0 0 1px var(--row-card-border)', transition: 'background 0.35s' }}>
+            <p style={{ fontSize: fs(12), color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+              バスNAVI は大学の公式アプリではなく、非公式に運営しています。時刻表は大学の公式サイトに掲載された時刻表と学年暦をもとに作成しています。正確な情報は大学の公式ページでご確認ください。
+            </p>
+            <p style={{ fontSize: fs(12), color: 'var(--text-secondary)', lineHeight: 1.6, marginTop: 8 }}>
+              地図とルート案内に Google マップ、ご意見の受付に Google フォーム、アプリと通知の配信・アクセス解析に Cloudflare を利用しています。
+            </p>
           </div>
         </div>
 

@@ -87,6 +87,7 @@ iPhone・iPad では、**ホーム画面に追加したアプリから開いた�
 - campus-bus-navi は、このリポジトリを参考にすること、およびアプリ本体のソースコードを必要な範囲で複製・改変して独自のシステムを作成することを許可します。この許可は著作権を放棄するものではなく、リポジトリ全体をそのまま再配布する条件を定めるオープンソースライセンスでもありません。
 - 配信しているアプリの JavaScript に同梱したオープンソースソフトウェアのライセンス表示は、`/third-party-licenses.txt` にあります（ビルド時に生成します）。
 - 福山大学の名称、公式サイト上の情報、時刻表などに関する権利・利用条件は、それぞれの権利者に帰属します。本アプリが大学公式の情報を代替・保証するものではありません。
+- このリポジトリに含まれる大学の時刻表画像や公式ページの HTML は大学の著作物であり、上記の複製・改変の許可の対象外です。
 - アプリは Google Fonts、Google マップ（乗り場の地図・ストリートビューの埋め込み表示と、徒歩ルート案内の起動）、Google フォーム（ご意見の受付。フォームを開いたときだけ）、Cloudflare Web Analytics を利用します。アプリの配信には Cloudflare Pages を、発車前の通知（購読情報・便の予約・IP から計算した値の保存と、通知の送信）には Cloudflare の Pages Functions・Workers・D1・Durable Objects を使います。各サービスの利用条件・プライバシーに関する説明は提供元の文書を確認してください。
 - 時刻表データは、福山大学公式サイトに掲載された時刻表と学年暦、内閣府が公開する国民の祝日の CSV をもとに作成しています。時刻表の画像と学年暦の PDF の読み取りには Google Gemini API を使います（送るのは大学サイトに公開された掲示だけで、利用者の情報は送りません）。
 - アプリを複製して運用する場合は、運用者に固有の次の値を自分のものに差し替えてください: `index.html` の Cloudflare Web Analytics のトークン（不要なら読み込みごと削除）、`src/constants/links.ts` の `FEEDBACK_URL`、`bot/src/config.ts` の `userAgent`（Bot が名乗る連絡先）、`server/wrangler.toml` の `SITE_ORIGIN`・`VAPID_SUBJECT`・`VAPID_PUBLIC_KEY`・`database_id`、リポジトリ直下の `wrangler.toml` の `VAPID_PUBLIC_KEY`・`database_id`、`server/tools/generate-vapid-keys.ts` の `SUBJECT`。VAPID の秘密鍵は自分で生成し、リポジトリには入れずに Cloudflare のシークレットへ登録します。
