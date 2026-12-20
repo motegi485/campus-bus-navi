@@ -1,7 +1,7 @@
 # スクールバス時刻表の自動取り込み（要件定義 §10 の確定 YAML）
 #
 # 取得から本番反映までを自動で行い、利用者に影響する変更があったときだけメールで通知する。
-# 過去日の管理 override 剪定だけの定期保守は、更新メールの対象に含めない。
+# 過去日の管理 override 剪定と過去日の event ファイル削除だけの定期保守は、更新メールの対象に含めない。
 # 人間の PR レビューは経由しない（2026-08-16 の方針転換。要件定義 §1.1 / FR-11 が正本）。
 #
 # 現状: このワークフローは GitHub UI で【有効化済み・稼働中】（2026-09-01 に確認）。
@@ -99,7 +99,8 @@ jobs:
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
-          node-version: 22
+          # 版はリポジトリ直下の .node-version に一本化する（ci.yml と同じ）
+          node-version-file: .node-version
           cache: npm
           cache-dependency-path: bot/package-lock.json
 
@@ -132,10 +133,12 @@ jobs:
       # ここでは public/data 全体を見る。news.json など Bot の書込み対象外のファイルが
       # 変わった場合も changed=true になり、Commit and push ステップの許可リスト検査で失敗する。
       #
-      # 前日までの override を calendar_rules.json から落とすだけの差分は、
-      # 今日以降にアプリが選ぶ時刻表を変えない定期保守なので更新メールを送らない。
-      # ただし Bot 側の判定だけを信用せず、実際の public/data 差分が calendar_rules.json
-      # だけであることも確認する。他のファイルが1件でも変われば通知対象に倒す。
+      # 前日までの override を calendar_rules.json から落とすことと、前日までの event ファイルを
+      # 消すことだけの差分は、今日以降にアプリが選ぶ時刻表を変えない定期保守なので更新メールを送らない。
+      # ただし Bot 側の判定だけを信用せず、実際の public/data 差分が calendar_rules.json の変更と
+      # event ファイルの削除だけであることも確認する（日付が過去かは Bot 側の判定が受け持つ）。
+      # 他のファイルが1件でも変われば（event ファイルの追加・変更を含む）通知対象に倒す。
+      # Bot は fs で消すので、削除は未ステージの " D" として出る。
       - name: Detect diff
         id: diff
         if: ${{ inputs.dry_run != true }}
@@ -153,10 +156,10 @@ jobs:
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
           data_status=$(git -c core.quotepath=false status --porcelain -- public/data)
-          non_calendar_data=$(printf '%s\n' "$data_status" | cut -c4- | grep -v '^public/data/calendar_rules\.json$' || true)
-          if [ "$CALENDAR_CLEANUP_ONLY" = "true" ] && [ -z "$non_calendar_data" ]; then
+          non_cleanup_data=$(printf '%s\n' "$data_status" | grep -vE '^( M public/data/calendar_rules\.json| D public/data/timetables/timetable_event_[0-9]{8}\.json)$' || true)
+          if [ "$CALENDAR_CLEANUP_ONLY" = "true" ] && [ -z "$non_cleanup_data" ]; then
             echo "data_changed=false" >> "$GITHUB_OUTPUT"
-            echo "public/data の差分は過去日の override 剪定だけです。更新メールの対象外とします。"
+            echo "public/data の差分は過去日の override 剪定と event ファイルの削除だけです。更新メールの対象外とします。"
           elif [ -n "$data_status" ]; then
             echo "data_changed=true" >> "$GITHUB_OUTPUT"
           else

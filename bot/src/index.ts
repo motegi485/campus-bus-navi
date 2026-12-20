@@ -31,7 +31,7 @@ import {
   type AcademicLink,
   type AcademicResult,
 } from './academicCalendar.js'
-import { botOwnedEventIds, isManualEventDate, isPastOverrideCleanupOnly } from './calendar.js'
+import { botOwnedEventIds, isManualEventDate, isPastCleanupOnly } from './calendar.js'
 import { buildAppliedFooter, buildReport, buildStepSummary, formatWarning, linkDates, oneLine } from './report.js'
 import {
   readState,
@@ -74,6 +74,8 @@ function summary(lines: string[]): void {
 /**
  * ステップ出力（GITHUB_OUTPUT）。後続のコミット・通知ステップが読む。
  * ローカル実行では GITHUB_OUTPUT が無いので何もしない。
+ * 書けなければ例外を投げて実行を失敗させる（main().catch で終了コード 1）。
+ * 欠けた値のまま後続の通知判定（has_warn など）が動き、要確認メールが黙って消えるのを防ぐ。
  */
 function output(key: string, value: string): void {
   const target = process.env.GITHUB_OUTPUT
@@ -81,7 +83,7 @@ function output(key: string, value: string): void {
   try {
     appendFileSync(target, `${key}=${value}\n`, 'utf-8')
   } catch (e) {
-    console.warn(`[output] GITHUB_OUTPUT への書き込みに失敗しました: ${(e as Error).message}`)
+    throw new Error(`GITHUB_OUTPUT への書き込みに失敗しました（${key}）: ${(e as Error).message}`)
   }
 }
 
@@ -374,11 +376,12 @@ async function main(): Promise<void> {
   output('has_warn', hasWarn ? 'true' : 'false')
 
   /**
-   * 前日までの override を calendar_rules.json から落とすだけの定期的な保守差分は、
-   * アプリが今日以降に選ぶ時刻表を変えない。ワークフローは実際の git 差分も併せて確認し、
-   * calendar_rules.json 以外に変更が無い場合だけ更新メールを抑止する。
+   * 前日までの override を calendar_rules.json から落とすことと、前日までの event ファイルを
+   * 消すことだけの定期的な保守差分は、アプリが今日以降に選ぶ時刻表を変えない。
+   * ワークフローは実際の git 差分も併せて確認し、calendar_rules.json の変更と
+   * event ファイルの削除のほかに変更が無い場合だけ更新メールを抑止する。
    */
-  const calendarCleanupOnly = isPastOverrideCleanupOnly(planned.calendar.changes, today)
+  const calendarCleanupOnly = isPastCleanupOnly(planned.calendar.changes, planned.filePlans, today)
   output('calendar_cleanup_only', calendarCleanupOnly ? 'true' : 'false')
 
   // ---- FR-12: ドライランはここで計画を出力して終了 ----------------------

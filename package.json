@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "vite",
     "validate:data": "node scripts/validate-data.mjs",
-    "build": "npm run validate:data && tsc && vite build",
+    "build": "npm run validate:data && tsc && tsc --noEmit -p tsconfig.node.json && vite build",
     "preview": "vite preview"
   },
   "dependencies": {

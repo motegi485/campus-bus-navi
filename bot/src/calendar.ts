@@ -14,7 +14,7 @@
 
 import { isRemarkGrounded } from './academicCalendar.js'
 import { CONFIG } from './config.js'
-import type { Holiday, ManagedOverrides, OverrideChange, Season, State, Warning } from './types.js'
+import type { FilePlan, Holiday, ManagedOverrides, OverrideChange, Season, State, Warning } from './types.js'
 import { dayOfWeek, daysInclusive, eachDate, isAfter, isBefore, todayJst } from './time.js'
 
 export interface CalendarInput {
@@ -102,21 +102,31 @@ export function isManualEventDate(date: string, owned: Set<string>, exists: (fil
   return !owned.has(id) && exists(`${id}.json`)
 }
 
+/** event ファイル名（timetable_event_YYYYMMDD.json）から日付を取り出す */
+const EVENT_FILE_RE = /^timetable_event_(\d{4})(\d{2})(\d{2})\.json$/
+
 /**
- * calendar_rules.json の実変更が、過去日の override 剪定だけかを判定する。
+ * この実行の public/data の変更が、過ぎた日の後始末だけかを判定する。
+ * 後始末とは、前日までの override を calendar_rules.json から落とすことと、
+ * 前日までの event ファイル（timetable_event_YYYYMMDD.json）を消すことの 2 つ。
  *
  * `skip` は手動 override を優先したという計画上の記録で、ファイル自体は変更しないため
- * 判定対象から外す。空配列を true にすると、想定外の calendar 差分まで通知対象外に
- * してしまうので、実変更が 1 件以上ある場合に限って true を返す。
+ * 判定対象から外す。今日以降の日に関わる変更（追加・撤去・今日以降の event ファイルの削除）や、
+ * 削除以外のファイル操作が 1 件でもあれば false。空のときも false にする
+ * （true にすると、想定外の差分まで通知対象外にしてしまう）。
  *
- * この値は通知判定にだけ使う。剪定自体と、その差分の commit は従来どおり行う。
+ * この値は通知判定にだけ使う。後始末自体と、その差分の commit は従来どおり行う。
  */
-export function isPastOverrideCleanupOnly(changes: OverrideChange[], today: string): boolean {
+export function isPastCleanupOnly(changes: OverrideChange[], filePlans: FilePlan[], today: string): boolean {
   const mutations = changes.filter((change) => change.op !== 'skip')
-  return (
-    mutations.length > 0 &&
-    mutations.every((change) => change.op === 'remove' && isBefore(change.date, today))
-  )
+  if (mutations.length + filePlans.length === 0) return false
+  const overridesOk = mutations.every((change) => change.op === 'remove' && isBefore(change.date, today))
+  const filesOk = filePlans.every((plan) => {
+    if (plan.op !== 'delete') return false
+    const m = EVENT_FILE_RE.exec(plan.fileName)
+    return m !== null && isBefore(`${m[1]}-${m[2]}-${m[3]}`, today)
+  })
+  return overridesOk && filesOk
 }
 
 type CheckedPeriod = { ok: true; start: string; end: string } | { ok: false; warning: Warning }

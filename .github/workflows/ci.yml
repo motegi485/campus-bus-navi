@@ -1,0 +1,116 @@
+# 人の変更（main への push・PR）ごとに、フロントエンド・Bot・通知配信の検査を回す。
+#
+# 検査だけで、デプロイ・commit・メール送信はしない。秘密情報は使わない。
+# Bot の定時実行（timetable-sync.yml）が GITHUB_TOKEN で積むコミットでは、
+# GitHub の仕様によりこのワークフローは起動しない。
+#
+# action は timetable-sync.yml と同じ full commit SHA で固定する。更新するときは両方を合わせること。
+# Node の版はリポジトリ直下の .node-version に一本化している。
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# 読み取りだけ。job ごとの permissions は持たない
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      # 依存の install 時スクリプトは実行しない（timetable-sync.yml と同じ方針）
+      - name: Install
+        run: npm ci --ignore-scripts
+
+      - name: Validate data
+        run: npm run validate:data
+
+      - name: Type check
+        run: npx tsc --noEmit
+
+      - name: Type check (vite.config.ts)
+        run: npx tsc --noEmit -p tsconfig.node.json
+
+      - name: Regression tests
+        run: node --test scripts/frontend-regressions.test.mjs
+
+      - name: Build
+        run: npm run build
+
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: bot/package-lock.json
+
+      - name: Install
+        run: npm ci --ignore-scripts
+        working-directory: bot
+
+      - name: Test
+        run: npx vitest run
+        working-directory: bot
+
+      - name: Type check
+        run: npx tsc --noEmit
+        working-directory: bot
+
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install
+        run: npm ci --ignore-scripts
+        working-directory: server
+
+      - name: Type check
+        run: npm run typecheck
+        working-directory: server
+
+      - name: Test
+        run: npm test
+        working-directory: server

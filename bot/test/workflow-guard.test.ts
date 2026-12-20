@@ -291,6 +291,19 @@ describe('.github/workflows の全ワークフロー: action の固定と checko
 
   it('一覧に timetable-sync.yml が入っている（空の一覧で素通りさせない）', () => {
     expect(files).toContain('timetable-sync.yml')
+    expect(files).toContain('ci.yml')
+  })
+
+  it.each(files)('%s: setup-node の版は .node-version から読み、版を直書きしない', (file) => {
+    const text = read(file)
+    const at = [...text.matchAll(/uses: actions\/setup-node@/g)].map((m) => m.index!)
+    expect(at.length).toBeGreaterThan(0)
+    for (const i of at) {
+      const start = text.lastIndexOf('\n      - ', i)
+      const next = text.indexOf('\n      - ', i)
+      expect(text.slice(start, next === -1 ? undefined : next)).toMatch(/^\s*node-version-file: \.node-version\s*$/m)
+    }
+    expect(text).not.toMatch(/^\s*node-version:/m)
   })
 
   it.each(files)('%s: uses の action はすべて full commit SHA で固定し、版をコメントで添える', (file) => {
@@ -311,6 +324,33 @@ describe('.github/workflows の全ワークフロー: action の固定と checko
       const next = text.indexOf('\n      - ', i)
       expect(text.slice(start, next === -1 ? undefined : next)).toMatch(/^\s*persist-credentials: false\s*$/m)
     }
+  })
+})
+
+describe('ci.yml: 検査だけの権限', () => {
+  const code = withoutComments(readFileSync(repoPath('.github', 'workflows', 'ci.yml'), 'utf-8').replace(/\r\n/g, '\n'))
+
+  it('permissions は最上位の contents: read の 1 行だけで、job ごとの permissions を持たない', () => {
+    const m = code.match(/^permissions:\n((?: {2,}.+\n)+)/m)
+    expect(m).not.toBeNull()
+    expect(m![1]!.trimEnd().split('\n').map((l) => l.trim())).toEqual(['contents: read'])
+    expect(code.match(/^\s*permissions:/gm)).toHaveLength(1)
+  })
+
+  it('秘密情報を参照しない', () => {
+    expect(code).not.toMatch(/secrets\./)
+  })
+})
+
+describe('timetable-sync.yml: 過去日の後始末だけの回は更新メールを送らない', () => {
+  it('Detect diff は calendar_rules.json の変更と event ファイルの削除だけを後始末の差分とみなす', () => {
+    const step = stepBlock('Detect diff', withoutComments(yml))
+    expect(step).toContain(
+      `non_cleanup_data=$(printf '%s\\n' "$data_status" | grep -vE '^( M public/data/calendar_rules\\.json| D public/data/timetables/timetable_event_[0-9]{8}\\.json)$' || true)\n` +
+        '          if [ "$CALENDAR_CLEANUP_ONLY" = "true" ] && [ -z "$non_cleanup_data" ]; then\n' +
+        '            echo "data_changed=false" >> "$GITHUB_OUTPUT"\n',
+    )
+    expect(step).toMatch(/^\s*CALENDAR_CLEANUP_ONLY: \$\{\{ steps\.sync\.outputs\.calendar_cleanup_only \}\}\s*$/m)
   })
 })
 

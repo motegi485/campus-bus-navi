@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { calculateOverrides, isPastOverrideCleanupOnly, type CalendarInput } from '../src/calendar.js'
+import { calculateOverrides, isPastCleanupOnly, type CalendarInput } from '../src/calendar.js'
 import type { CalendarRules, Holiday, ManagedOverrides, State } from '../src/types.js'
 
 const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures')
@@ -43,15 +43,38 @@ function run(overrides: Partial<CalendarInput> = {}) {
 describe('通知用のカレンダー変更分類', () => {
   it('過去日の削除だけなら定期剪定として扱う', () => {
     expect(
-      isPastOverrideCleanupOnly(
+      isPastCleanupOnly(
         [
           { date: '2026-07-31', op: 'remove', id: 'timetable_vacation_summer_weekday' },
           // skip は calendar_rules.json の実変更ではない
           { date: '2026-08-11', op: 'skip', id: 'timetable_holiday' },
         ],
+        [],
         TODAY,
       ),
     ).toBe(true)
+  })
+
+  // イベントの翌日の掃除: 前日の override の削除と、前日の event ファイルの削除
+  const pastRemove = { date: '2026-07-31', op: 'remove' as const, id: 'timetable_event_20260731' }
+  const pastDelete = { op: 'delete' as const, fileName: 'timetable_event_20260731.json', kind: 'event' as const }
+
+  it('過去日の override の削除と、過去日の event ファイルの削除だけなら定期剪定として扱う', () => {
+    expect(isPastCleanupOnly([pastRemove], [pastDelete], TODAY)).toBe(true)
+  })
+
+  it('過去日の event ファイルの削除だけでも定期剪定として扱う', () => {
+    expect(isPastCleanupOnly([], [pastDelete], TODAY)).toBe(true)
+  })
+
+  it.each([
+    ['今日の event ファイルの削除', [pastRemove], [{ ...pastDelete, fileName: 'timetable_event_20260801.json' }]],
+    ['未来日の event ファイルの削除（撤去）', [pastRemove], [pastDelete, { ...pastDelete, fileName: 'timetable_event_20260805.json' }]],
+    ['ファイルの書込みが混ざる', [pastRemove], [pastDelete, { op: 'update' as const, fileName: 'timetable_weekday.json', kind: 'regular' as const }]],
+    ['event 以外のファイルの削除', [pastRemove], [{ ...pastDelete, fileName: 'timetable_weekday.json' }]],
+    ['未来日の override の追加が混ざる', [pastRemove, { date: '2026-08-02', op: 'add' as const, id: 'timetable_holiday' }], [pastDelete]],
+  ])('%s は今日以降に関わるので通知対象にする', (_label, changes, plans) => {
+    expect(isPastCleanupOnly(changes, plans, TODAY)).toBe(false)
   })
 
   it.each([
@@ -68,7 +91,7 @@ describe('通知用のカレンダー変更分類', () => {
       ],
     ],
   ])('%s は通知対象外の定期剪定だけとは扱わない', (_label, changes) => {
-    expect(isPastOverrideCleanupOnly(changes, TODAY)).toBe(false)
+    expect(isPastCleanupOnly(changes, [], TODAY)).toBe(false)
   })
 
   it('日付が進んで前日分だけ消える実運用ケースを定期剪定と判定する', () => {
@@ -103,7 +126,7 @@ describe('通知用のカレンダー変更分類', () => {
     expect(result.changes).toEqual([
       { date: '2026-09-01', op: 'remove', id: timetableId, reason: '過去日付の管理キー' },
     ])
-    expect(isPastOverrideCleanupOnly(result.changes, '2026-09-02')).toBe(true)
+    expect(isPastCleanupOnly(result.changes, [], '2026-09-02')).toBe(true)
   })
 })
 
@@ -229,7 +252,7 @@ describe('テスト6: calendar（FR-9）', () => {
       id: 'timetable_vacation_summer_holiday',
       reason: '今日以降の管理キー（Bot の計算から外れた）',
     })
-    expect(isPastOverrideCleanupOnly(result.changes, TODAY)).toBe(false)
+    expect(isPastCleanupOnly(result.changes, [], TODAY)).toBe(false)
   })
 
   it('(c3) 抑止リストにある日付は次回以降も再生成しない（削除が恒久的に効く）', () => {

@@ -5,6 +5,9 @@ dist/
 *.local
 _codexReview/*
 
+# tsc -p tsconfig.node.json（composite）が --noEmit でも書き出す増分ビルドの記録
+*.tsbuildinfo
+
 # 秘密情報を置くファイル。bot/ と server/ の .gitignore にも同じ指定があるが、
 # リポジトリ直下に置いた場合も誤ってコミットしないよう、ここでも守る
 .env
