@@ -282,6 +282,30 @@ describe('指摘 3: 年の書かれていない年またぎの注記が 1/1 に�
   })
 })
 
+// 年の下限を今日 − 183 日にした理由（下限が今日 − 14 日だと、過ぎた年なしの注記を翌年の日付と読み、
+// 曜日の食い違いで要確認の warn を毎日出していた）
+describe('ページに残った過ぎた年なしの注記は警告を出さない（年の下限は今日 − 183 日）', () => {
+  it('今日 12/20 に「11月20日（金）は運休」→ 2026-11-20 と読んで黙る（2027-11-20 の土曜と読まない）', () => {
+    const line = '11月20日（金）は運休'
+    expect(judgeByRule(line, TODAY_DEC)).toEqual({ kind: 'past' })
+    expect(judgeClosureLines([line], TODAY_DEC)).toEqual([])
+  })
+
+  it('今日 2027-01-12 に年なしの年末年始の行 → 2026-12-28〜2027-01-03 と読んで黙る', () => {
+    const line = '12月28日（月）～1月3日（日）は運休'
+    expect(judgeByRule(line, '2027-01-12')).toEqual({ kind: 'past' })
+    expect(judgeClosureLines([line], '2027-01-12')).toEqual([])
+  })
+
+  it('既知の制約: 半年より長くページに残ると翌年の日付と読み、曜日の食い違いで要確認になる（自動では張らない）', () => {
+    const line = '12月28日（月）～1月3日（日）は運休'
+    expect(judgeClosureLines([line], '2027-06-29')).toEqual([])
+    expect(judgeClosureLines([line], '2027-06-30')).toEqual([
+      expect.objectContaining({ status: 'unconfirmed', reason: expect.stringContaining('2027-12-28 は火曜日') }),
+    ])
+  })
+})
+
 describe('指摘 4: 運休の後ろに別の日付がある行は直接要確認', () => {
   it.each([
     ['通常運行', '12月28日（月）～1月3日（日）は運休します。1月4日（月）から通常運行します。'],

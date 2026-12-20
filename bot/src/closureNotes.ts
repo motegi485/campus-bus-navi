@@ -54,11 +54,13 @@ const PREDICATE_RE = /^(?:は)?(?:全便|臨時){0,2}運休(?:します|です|�
 const ENUMERATION_MAX_DATES = 10
 
 /**
- * 運休の注記の年の解決に使う下限の日（今日 − 14 日）。張る上限が 14 日なので、今日も続いている注記の始まりはこれ以降にある。
- * 年の書かれていない「12月28日（月）～1月3日（日）」が 1/1 に翌年の 12/28 へ外れないようにする（時刻表リンクの行は従来の読み方）
+ * 運休の注記の年の解決に使う下限の日（今日 − 183 日。先の上限 eventMaxDaysAhead と同じ幅を過去側にも取る）。
+ * 年の書かれていない「12月28日（月）～1月3日（日）」が 1/1 に翌年の 12/28 へ外れないようにする（時刻表リンクの行は従来の読み方）。
+ * 下限を「今日 − 14 日」のように近くすると、ページに残った過ぎた注記（年なしの「11月20日は運休」）を
+ * 翌年の日付と読んで、要確認の warn を毎日出してしまう。過ぎた注記は過去の日付と読んで黙る
  */
 function closureEarliest(today: string): string {
-  return parseDate(today).subtract(CONFIG.closureMaxDays, 'day').format('YYYY-MM-DD')
+  return parseDate(today).subtract(CONFIG.eventMaxDaysAhead, 'day').format('YYYY-MM-DD')
 }
 
 /** 運休の注記の日付の年を決める（resolveDates に closureEarliest を渡す） */

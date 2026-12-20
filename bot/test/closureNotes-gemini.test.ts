@@ -153,6 +153,12 @@ describe('年の書かれていない年またぎの注記を控えから張る'
     expect(judgeClosureLines([line], today, { cache })).toEqual([])
     expect(closureReadTargets([line], undefined, today)).toEqual([])
   })
+  // 年の下限が今日 − 14 日だと、1/12 から 2027-12-28（火）と読んで要確認の warn を毎日出していた
+  it('2027-01-12（過ぎて 9 日）: 控えがあっても無くても何も出さない（Gemini にも回さない）', () => {
+    expect(judgeClosureLines([line], '2027-01-12', { cache })).toEqual([])
+    expect(judgeClosureLines([line], '2027-01-12')).toEqual([])
+    expect(closureReadTargets([line], undefined, '2027-01-12')).toEqual([])
+  })
 })
 
 describe('Gemini に回す行（closureReadTargets）', () => {
