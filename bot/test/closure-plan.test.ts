@@ -25,7 +25,7 @@ const HUMAN_NEW_YEAR: Record<string, string> = {
   '2027-01-04': 'timetable_vacation_winter_weekday',
 }
 
-/** closureLines は候補の行（前後の行との関係なし） */
+/** closureLines は候補の行（同じブロックのほかの行なし）。closureCandidates を渡せばそちらを使う */
 function plan({ closureLines, ...options }: Partial<PlanInput> & { closureLines: string[]; today: string }) {
   return buildPlan({
     decisions: [],
@@ -37,7 +37,7 @@ function plan({ closureLines, ...options }: Partial<PlanInput> & { closureLines:
     readTimetable: () => null,
     timetableExists: () => true,
     ...options,
-    closureCandidates: closureLines.map((line) => ({ line })),
+    closureCandidates: options.closureCandidates ?? closureLines.map((line) => ({ line })),
   })
 }
 
@@ -96,6 +96,28 @@ describe('実物の年末年始の行（2026-12-20 のページ）', () => {
     })
     expect(removed.calendar.nextOverrides).toEqual({})
     expect(closureWarnings(removed).map((w) => w.code)).toEqual(['closure_note_removed'])
+  })
+
+  it('張ったあとでブロックに見慣れない行が足されたら、運休を外して closure_note_removed と要確認を出す', () => {
+    const candidates = (html: string) => extractLinks(html, undefined, '2026-12-21').closureCandidates
+    const first = plan({ closureLines: [], closureCandidates: candidates(SNAPSHOT_1220), today: '2026-12-21' })
+    expect(Object.keys(first.calendar.managed.closed ?? {})).toEqual(NEW_YEAR_DAYS)
+    const added = SNAPSHOT_1220.replace(
+      '<p><span style="font-size: 14pt;"><b>無料スクールバス運行アナウンス</b></span></p>',
+      '$&<p>● 年末年始の運休は取りやめになりました</p>',
+    )
+    const changed = plan({
+      closureLines: [],
+      closureCandidates: candidates(added),
+      today: '2026-12-22',
+      state: first.nextState,
+      liveOverrides: first.calendar.nextOverrides,
+    })
+    expect(changed.calendar.nextOverrides).toEqual({})
+    expect(closureWarnings(changed).map((w) => `${w.level}:${w.code}`).sort()).toEqual([
+      'warn:closure_note_removed',
+      'warn:closure_note_unconfirmed',
+    ])
   })
 
   it('メールの表に日付と元の文を出す', () => {

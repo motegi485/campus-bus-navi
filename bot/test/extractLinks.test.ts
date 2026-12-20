@@ -222,11 +222,17 @@ describe('追加: 運休の注記の候補（closureCandidates）', () => {
   it('page_snapshot_20261220.html: 年末年始の ※ 行（「1月3（日）」の「日」が抜けた実物）を候補にし、リンクと警告は変えない', () => {
     const today = '2026-12-20'
     const { links, warnings, closureCandidates } = extractLinks(readFixture('page_snapshot_20261220.html'), undefined, today)
-    // 直前は時刻表リンクの行、直後は空の段落だけでボックスの終わり
+    // 同じブロックのほかの行は、題・時刻表リンクの行・リンクにまとめた見出しの行だけ（空の段落は数えない）
     expect(closureCandidates).toEqual([
       {
         line: '※年末年始 2026年12月28日（月）～2027年1月3（日）は運休します。',
-        before: { text: '2026年12月22日（火）～12月27日（日） 時刻表はコチラ', timetableLink: true },
+        others: [
+          { text: '無料スクールバス運行アナウンス' },
+          { text: '● 後期授業期間', timetableLink: true },
+          { text: '2026年 9月24日（木）～ 時刻表はコチラ', timetableLink: true },
+          { text: '● 冬季休業', timetableLink: true },
+          { text: '2026年12月22日（火）～12月27日（日） 時刻表はコチラ', timetableLink: true },
+        ],
       },
     ])
     expect(judgeClosureLines(closureCandidates, today)).toEqual([expect.objectContaining({ status: 'confirmed' })])
@@ -248,13 +254,21 @@ describe('追加: 運休の注記の候補（closureCandidates）', () => {
     expect(warnings).toEqual([])
   })
 
-  it('お盆の実例（前後は「→ 8月12日…最終時刻」「→ 8月16日…始発時刻」の行）は、8/13〜15 に確定するまま', () => {
+  it('お盆の実例（同じブロックに「→ 8月12日…最終時刻」「→ 8月16日…始発時刻」の行）は、8/13〜15 に確定するまま', () => {
     const { closureCandidates } = extractLinks(readFixture('page_snapshot_20260801.html'), undefined, TODAY)
     expect(closureCandidates).toEqual([
       {
         line: '→ 2026年 8月13日（木）～ 8月15日（土） 運休',
-        before: { text: '→ 2026年 8月12日（水） 大学発10：00 最終時刻' },
-        after: { text: '→ 2026年 8月16日（日） 大学発17：00 始発時刻' },
+        others: [
+          { text: '無料スクールバス運行アナウンス' },
+          { text: '【 令和8年度 前期 スクールバス時刻表 】' },
+          { text: '● 2026年 4月 4日（土）～ 通常授業日／休業日 時刻表はコチラ', timetableLink: true },
+          { text: '● 2026年 8月 8日（土）～ 8月16日（日） 時刻表はコチラ', timetableLink: true },
+          { text: '→ 2026年 8月12日（水） 大学発10：00 最終時刻' },
+          { text: '→ 2026年 8月16日（日） 大学発17：00 始発時刻' },
+          { text: '● 2026年 8月 17日（月）～ 9月23日（水） 夏季休業 時刻表はコチラ', timetableLink: true },
+          { text: '● 2026年 8月 23日（日） オープンキャンパス 時刻表はコチラ', timetableLink: true },
+        ],
       },
     ])
     expect(judgeClosureLines(closureCandidates, TODAY)).toEqual([
@@ -271,7 +285,7 @@ describe('追加: 運休の注記の候補（closureCandidates）', () => {
     expect(lines(closureCandidates)).toEqual(['2026年10月3日（土） 臨時運休'])
     expect(judgeClosureLines(closureCandidates, TODAY_OCT)[0]).toMatchObject({
       status: 'unconfirmed',
-      reason: expect.stringContaining('直前の行が、問題なしとする形'),
+      reason: expect.stringContaining('同じブロックの行が、問題なしとする形'),
     })
   })
 
@@ -280,14 +294,16 @@ describe('追加: 運休の注記の候補（closureCandidates）', () => {
     expect(extractLinks(html, undefined, TODAY_OCT).closureCandidates).toEqual([])
   })
 
-  it('対象アンカーが複数ある <p> では、リンクの無い <br> 区間の運休の行を候補にし、前後の区間を時刻表リンクの行として持たせる', () => {
+  it('対象アンカーが複数ある <p> では、リンクの無い <br> 区間の運休の行を候補にし、ほかの区間を時刻表リンクの行として持たせる', () => {
     const html = box(`<p>10月10日（土） ${anchor('a')}<br>※ 10月17日（土）は運休<br>10月31日（土） ${anchor('b')}</p>`)
     const { closureCandidates } = extractLinks(html, undefined, TODAY_OCT)
     expect(closureCandidates).toEqual([
       {
         line: '※ 10月17日（土）は運休',
-        before: { text: '10月10日（土） 時刻表はコチラ', timetableLink: true },
-        after: { text: '10月31日（土） 時刻表はコチラ', timetableLink: true },
+        others: [
+          { text: '10月10日（土） 時刻表はコチラ', timetableLink: true },
+          { text: '10月31日（土） 時刻表はコチラ', timetableLink: true },
+        ],
       },
     ])
     expect(judgeClosureLines(closureCandidates, TODAY_OCT)).toEqual([expect.objectContaining({ status: 'confirmed' })])
@@ -299,10 +315,10 @@ describe('追加: 運休の注記の候補（closureCandidates）', () => {
     return { closureCandidates, warnings, notes: judgeClosureLines(closureCandidates, today) }
   }
 
-  it('前後が時刻表リンクの行とボックスの末尾なら、形だけで判定する（行の文に印を付けない）', () => {
+  it('ほかの行が時刻表リンクの行だけなら、形だけで判定する（行の文に印を付けない）', () => {
     const { closureCandidates, notes } = judgeAfterLink('<p>● 12月28日（月）は運休します</p><p>&nbsp;</p>')
     expect(lines(closureCandidates)).toEqual(['● 12月28日（月）は運休します'])
-    expect(closureCandidates[0]!.after).toBeUndefined()
+    expect(closureCandidates[0]!.others).toEqual([{ text: '2026年9月24日（木）～ 時刻表はコチラ', timetableLink: true }])
     expect(notes).toEqual([expect.objectContaining({ status: 'confirmed', dates: ['2026-12-28'] })])
   })
 
@@ -323,14 +339,14 @@ describe('追加: 運休の注記の候補（closureCandidates）', () => {
     const { closureCandidates, warnings, notes } = judgeAfterLink(`${previous}<p>1月3日（日）は運休します</p>`)
     expect(lines(closureCandidates)).toEqual(['1月3日（日）は運休します'])
     expect(warnings).toEqual([])
-    expect(notes[0]).toMatchObject({ status: 'unconfirmed', reason: expect.stringContaining('直前の行') })
+    expect(notes[0]).toMatchObject({ status: 'unconfirmed', reason: expect.stringContaining('同じブロックの行') })
   })
 
   // 訂正の矢印・取り消し線の行が、両方とも規則で確定していた
   it('運休の候補の次の「→」の運休の候補は、両方を要確認にする（訂正の可能性）', () => {
     const { notes } = judgeAfterLink('<p>● 12月28日（月）は運休します</p><p>&nbsp;</p><p>→ 12月29日（火）は運休します</p>')
     expect(notes.map((n) => n.status)).toEqual(['unconfirmed', 'unconfirmed'])
-    expect(notes.every((n) => n.reason!.includes('後ろの行が「→」で始まります'))).toBe(true)
+    expect(notes.every((n) => n.reason!.includes('どちらかが「→」で始まります'))).toBe(true)
   })
 
   it('運休の候補が 2 つ続いても「→」が無く、どちらも許可の形なら、それぞれ確定する', () => {
@@ -360,7 +376,7 @@ describe('追加: 運休の注記の候補（closureCandidates）', () => {
     ['最終時刻の補足に別の文', '<p>→ 12月27日（日） 大学発10：00 最終時刻（運休は取りやめ）</p>'],
   ])('候補の直後の行が %s なら要確認', (_name, next) => {
     const { notes } = judgeAfterLink(`<p>● 12月28日（月）は運休します</p>${next}`)
-    expect(notes[0]).toMatchObject({ line: '● 12月28日（月）は運休します', status: 'unconfirmed', reason: expect.stringContaining('直後の行') })
+    expect(notes[0]).toMatchObject({ line: '● 12月28日（月）は運休します', status: 'unconfirmed', reason: expect.stringContaining('同じブロックの行') })
   })
 
   it.each([
@@ -372,7 +388,7 @@ describe('追加: 運休の注記の候補（closureCandidates）', () => {
   ])('候補の直前の行が %s なら要確認', (_name, previous) => {
     const { notes } = judgeAfterLink(`${previous}<p>12月28日（月）は運休します</p>`)
     expect(notes).toEqual([
-      expect.objectContaining({ line: '12月28日（月）は運休します', status: 'unconfirmed', reason: expect.stringContaining('直前の行') }),
+      expect.objectContaining({ line: '12月28日（月）は運休します', status: 'unconfirmed', reason: expect.stringContaining('同じブロックの行') }),
     ])
   })
 
@@ -381,15 +397,42 @@ describe('追加: 運休の注記の候補（closureCandidates）', () => {
     ['お盆の実例の形の補足（後ろ・曜日なし・半角コロン）', '<p>12月28日（月）は運休します</p><p>⇒ 1月4日 松永発7:30 始発時刻</p>'],
     ['時刻表の見出し', '<p>【 令和8年度 後期 スクールバス時刻表 】</p><p>12月28日（月）は運休します</p>'],
     ['ボックスの題', '<p><b>無料スクールバス運行アナウンス</b></p><p>12月28日（月）は運休します</p>'],
-  ])('前後の行が %s なら問題なし', (_name, inner) => {
+  ])('同じブロックのほかの行が %s なら問題なし', (_name, inner) => {
     const { notes } = judgeAfterLink(inner)
     expect(notes).toEqual([expect.objectContaining({ status: 'confirmed', dates: ['2026-12-28'] })])
   })
 
-  it('候補の直後の行が時刻表リンクの行なら問題なし（ボックスの境では前後の行が途切れる）', () => {
+  // 既知の制約（2026-12-21 ユーザー決定で直さない）: 見るのは同じブロック（md-box）の行だけ。
+  // 隣のブロックやブロックの外の取り消しは見ないので、ここでは確定する
+  it('既知の制約: 隣のブロックの取り消しは見ない', () => {
     const html = `<html><body><div class="md-box"><p>12月28日（月）は運休します</p><p>● 冬季休業 12月22日（火）～ ${anchor('a')}</p></div><div class="md-box"><p>※上記の運休は取りやめました</p></div></body></html>`
     const notes = judgeClosureLines(extractLinks(html, undefined, '2026-12-20').closureCandidates, '2026-12-20')
     expect(notes).toEqual([expect.objectContaining({ status: 'confirmed' })])
+  })
+
+  // 2026-12-21 の独立した確認で見つかった配置（前後 1 行だけを見ていた頃は確定していた）
+  const SNAPSHOT_1220 = readFixture('page_snapshot_20261220.html')
+  const TITLE_1220 = '<p><span style="font-size: 14pt;"><b>無料スクールバス運行アナウンス</b></span></p>'
+  const WINTER_1220 = '<p><span style="font-size: 14pt;">　</span><span style="font-size: 14pt;">● 冬季休業</span></p>'
+  const NOTE_1220 = '<p><span style="font-size: 14pt;">　　※年末年始 2026年12月28日（月）～2027年1月3（日）は運休します。</span></p>'
+  it.each([
+    ['題の直後の取りやめ（注記から離れた行）', SNAPSHOT_1220.replace(TITLE_1220, `${TITLE_1220}<p>● 年末年始の運休は取りやめになりました</p>`)],
+    ['見出しの上の中止（間に時刻表リンクの行）', SNAPSHOT_1220.replace(WINTER_1220, `<p>※下記の運休は中止します</p>${WINTER_1220}`)],
+    ['「運休」を含む時刻表リンクの行', SNAPSHOT_1220.replace(NOTE_1220, `<p>● 年末年始の運休は取りやめ、通常ダイヤで運行します ${anchor('x')}</p>${NOTE_1220}`)],
+    ['運休の日の中の日付の補足', SNAPSHOT_1220.replace(NOTE_1220, `${NOTE_1220}<p>　　→　2026年12月28日（月）　大学発10：00　最終時刻</p>`)],
+    ['スクールバス時刻表でない【】', SNAPSHOT_1220.replace(NOTE_1220, `${NOTE_1220}<p>【時刻表のとおり運行します】</p>`)],
+  ])('実物の年末年始のブロックに %s を足すと要確認', (_name, html) => {
+    expect(html).not.toBe(SNAPSHOT_1220)
+    const notes = judgeClosureLines(extractLinks(html, undefined, '2026-12-21').closureCandidates, '2026-12-21')
+    expect(notes).toEqual([
+      expect.objectContaining({ line: '※年末年始 2026年12月28日（月）～2027年1月3（日）は運休します。', status: 'unconfirmed', reason: expect.stringContaining('同じブロックの行') }),
+    ])
+  })
+
+  it('お盆の実物で、補足の日付を運休の期間の中（8/15 の始発時刻）にすると要確認', () => {
+    const html = readFixture('page_snapshot_20260801.html').replace('→　2026年 8月16日（日）　大学発17：00　始発時刻', '→　2026年 8月15日（土）　大学発17：00　始発時刻')
+    const notes = judgeClosureLines(extractLinks(html, undefined, TODAY).closureCandidates, TODAY)
+    expect(notes).toEqual([expect.objectContaining({ status: 'unconfirmed', reason: expect.stringContaining('8月15日（土）') })])
   })
 
   it.each([
@@ -402,7 +445,7 @@ describe('追加: 運休の注記の候補（closureCandidates）', () => {
     const { closureCandidates, notes } = judgeAfterLink(inner)
     expect(closureCandidates.map((c) => c.struck)).toEqual([true, undefined])
     expect(notes.map((n) => n.status)).toEqual(['unconfirmed', 'unconfirmed'])
-    expect(notes[1]!.reason).toContain('直前の行に取り消し線')
+    expect(notes[1]!.reason).toContain('同じブロックの行に取り消し線')
   })
 
   it('ボックスの祖先に line-through がある候補も要確認にする', () => {
@@ -417,15 +460,15 @@ describe('追加: 運休の注記の候補（closureCandidates）', () => {
   })
 
   it.each([
-    ['直前の行の取消の見出し', '<p>【取消】</p><p>12月28日（月）は運休します</p>', '直前の行'],
-    ['直前の行の条件', '<p>● 台風が接近した場合、次の日を運休します</p><p>12月28日（月）は運休します</p>', '直前の行'],
-    ['直後の行の但し書き（※ ただし）', '<p>12月28日（月）は運休します</p><p>※ただし、午前の便は運行します</p>', '直後の行'],
-    ['直後の行の但し書き（日付つきの ※）', '<p>12月28日（月）は運休します</p><p>※12月28日（月）午前は運行します</p>', '直後の行'],
-    ['直後の行の補足（日付の無い文）', '<p>12月28日（月）は運休します</p><p>なお、天候により中止します</p>', '直後の行'],
-    ['直後の行の日付のある文', '<p>12月28日（月）は運休します</p><p>12月29日（火）は午前のみ運行</p>', '直後の行'],
-    ['直前の行の日付のある文（「を除き」）', '<p>※12月26日（土）を除き</p><p>12月28日（月）は運休します</p>', '直前の行'],
-    ['直前の行の箱の題（一覧に無い文）', '<p>スクールバス運行のお知らせ</p><p>12月28日（月）は運休します</p>', '直前の行'],
-  ])('%s は要確認（理由に前後どちらの行かと、その文を入れる）', (_name, inner, side) => {
+    ['直前の行の取消の見出し', '<p>【取消】</p><p>12月28日（月）は運休します</p>', '同じブロックの行'],
+    ['直前の行の条件', '<p>● 台風が接近した場合、次の日を運休します</p><p>12月28日（月）は運休します</p>', '同じブロックの行'],
+    ['直後の行の但し書き（※ ただし）', '<p>12月28日（月）は運休します</p><p>※ただし、午前の便は運行します</p>', '同じブロックの行'],
+    ['直後の行の但し書き（日付つきの ※）', '<p>12月28日（月）は運休します</p><p>※12月28日（月）午前は運行します</p>', '同じブロックの行'],
+    ['直後の行の補足（日付の無い文）', '<p>12月28日（月）は運休します</p><p>なお、天候により中止します</p>', '同じブロックの行'],
+    ['直後の行の日付のある文', '<p>12月28日（月）は運休します</p><p>12月29日（火）は午前のみ運行</p>', '同じブロックの行'],
+    ['直前の行の日付のある文（「を除き」）', '<p>※12月26日（土）を除き</p><p>12月28日（月）は運休します</p>', '同じブロックの行'],
+    ['直前の行の箱の題（一覧に無い文）', '<p>スクールバス運行のお知らせ</p><p>12月28日（月）は運休します</p>', '同じブロックの行'],
+  ])('%s は要確認（理由に合わなかった行の文を入れる）', (_name, inner, side) => {
     const { notes } = judgeAfterLink(inner)
     expect(notes[0]).toMatchObject({ line: '12月28日（月）は運休します', status: 'unconfirmed', reason: expect.stringContaining(side) })
   })
@@ -440,7 +483,7 @@ describe('追加: 運休の注記の候補（closureCandidates）', () => {
     expect(notes[0]!.status).toBe('unconfirmed')
   })
 
-  it('同じ行が 2 か所にあり、片方だけ前後に問題があれば、1 件の要確認にまとめる', () => {
+  it('同じ行が 2 か所にあり、片方だけ同じブロックに問題があれば、1 件の要確認にまとめる', () => {
     const html =
       `<html><body><div class="md-box"><p>2026年9月24日（木）～ ${anchor('a')}</p><p>12月28日（月）は運休します</p></div>` +
       '<div class="md-box"><p>【取消】</p><p>12月28日（月）は運休します</p></div></body></html>'
@@ -766,7 +809,7 @@ describe('追加: 修正 1(a) — 日付入りの見出し記号の行はまと�
     expect(messages[0]).toContain('「10月24日（土）」')
     // 次の行が問題なしとする形でない日付の行なので、運休の行は要確認にする（前後の文が但し書きの可能性）
     expect(closureCandidates.map((c) => c.line)).toEqual(['● 2026年10月20日（火）は運休します'])
-    expect(judgeClosureLines(closureCandidates, TODAY_OCT)[0]!.reason).toContain('直後の行')
+    expect(judgeClosureLines(closureCandidates, TODAY_OCT)[0]!.reason).toContain('同じブロックの行')
   })
 })
 

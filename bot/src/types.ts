@@ -191,12 +191,12 @@ export interface RejectedImage {
 }
 
 /**
- * 運休の注記の候補の前後の行（FR-2 の 7【v1.33】。extractLinks.ts が事実だけを集め、問題なしかは closureNotes.ts が決める）。
+ * 運休の注記の候補と同じブロックのほかの行（FR-2 の 7【v1.33】。extractLinks.ts が事実だけを集め、問題なしかは closureNotes.ts が決める）。
  * text は正規化した行の文（アンカーを含む行はアンカーの文字も含む）
  */
 export interface ClosureNeighbor {
   text: string
-  /** 時刻表のリンク（画像で「時刻表」の文字のアンカー）を含む行 */
+  /** 時刻表のリンク（画像で「時刻表」の文字のアンカー）を含む行か、リンクの適用日にまとめた見出しの行 */
   timetableLink?: true
   /** 取り消し線がある行 */
   struck?: true
@@ -204,15 +204,13 @@ export interface ClosureNeighbor {
 
 /**
  * 運休の注記の候補（extractLinks.ts が集める。ページ上の順。同じ行が 2 か所にあれば 2 件）。
- * line はページの文を正規化しただけのもの。before・after は同じボックスの中の直前・直後の行（空の行は飛ばす）で、
- * 無ければボックスの先頭・末尾
+ * line はページの文を正規化しただけのもの。others は同じボックスのほかの空でない行（ページ上の順。無ければ省いてよい）
  */
 export interface ClosureCandidate {
   line: string
   /** 行に取り消し線がある */
   struck?: true
-  before?: ClosureNeighbor
-  after?: ClosureNeighbor
+  others?: ClosureNeighbor[]
 }
 
 export interface StateSpecial {

@@ -65,7 +65,7 @@ export const rangeMarkRe = (): RegExp => new RegExp(RANGE_MARK_SOURCE, 'g')
 /** 運休の注記の行頭の箇条書きの記号（取り除いてから形を見る。お盆の実例は行頭が「→」） */
 const CLOSURE_LEADING_MARK_RE = /^[●○◆◇■□※・→⇒\s]+/
 /**
- * 運休の注記の形を見るための文（closureNotes.ts の許可の形と、前後の行の形の判定で使う）。
+ * 運休の注記の形を見るための文（closureNotes.ts の許可の形と、同じブロックのほかの行の形の判定で使う）。
  * 正規化し、行頭の箇条書きの記号を除き、空白を詰める（数字と数字の間の空白は残す。「12月2 8日」を 28 日と読まない）
  */
 export function closureBody(line: string): string {
@@ -298,8 +298,9 @@ function futureDatesInLine(normalized: string, today: string): string[] {
  * 【v1.33】同じ走査で、運休の注記の候補（isClosureCandidate）も集める。記号（●・→・※・なし）を問わない。
  * 候補になった行は possible_missed_dates にしない（同じ行が 2 つの警告になるのを避ける。
  * 運休の注記の判定と警告は closureNotes.ts と plan.ts が行う）。
- * 候補には、同じボックスの中の直前・直後の行（空の行は飛ばす。アンカーを含む行も 1 行と数える）の文と、
- * 取り消し線・時刻表リンクの有無だけを持たせる。前後の行が問題なしかは closureNotes.ts が決める
+ * 候補には、同じボックスのほかの空でない行（アンカーを含む行も 1 行と数える）の文と、
+ * 取り消し線・時刻表リンクの有無だけを持たせる（リンクの適用日にまとめた見出しの行は、時刻表リンクの行と同じ扱い）。
+ * それらの行が問題なしかは closureNotes.ts が決める
  */
 function findUnusedDateLines(
   $: cheerio.CheerioAPI,
@@ -310,13 +311,12 @@ function findUnusedDateLines(
 ): { unused: string[]; closureCandidates: ClosureCandidate[] } {
   const unused: string[] = []
   const candidates: ClosureCandidate[] = []
-  /** 直前の行（ボックスの先頭では null） */
-  let previous: ClosureNeighbor | null = null
-  /** 直後の行を待っている候補 */
-  let waiting: ClosureCandidate | null = null
+  /** 今のボックスの空でない行と、その中の候補（候補の others はボックスを読み終えてから入れる） */
+  let boxLines: ClosureNeighbor[] = []
+  let boxCandidates: { candidate: ClosureCandidate; index: number }[] = []
   /**
    * 1 行を見る。anchor はアンカーを含む行、timetableLink は時刻表リンクを含む行、
-   * neighborOnly はリンクの適用日に使った行（前後の行としてだけ数える）。
+   * neighborOnly はリンクの適用日に使った行（ほかの行としてだけ数え、時刻表リンクの行と同じ扱い）。
    * アンカーを含む行は候補にも possible_missed_dates にもしない（時刻表リンクの行の読み方は変えない）
    */
   const check = (
@@ -326,26 +326,22 @@ function findUnusedDateLines(
     const normalized = normalizeLineText(text)
     if (normalized === '') return // 空の行（&nbsp;・空白・<br> だけ）は数えない
     const struck = flags.struck ? { struck: true as const } : {}
-    const line: ClosureNeighbor = { text: normalized, ...(flags.timetableLink ? { timetableLink: true as const } : {}), ...struck }
-    if (waiting) waiting.after = line
-    waiting = null
-    const before = previous
-    previous = line
+    const timetableLink = flags.timetableLink || flags.neighborOnly ? { timetableLink: true as const } : {}
+    boxLines.push({ text: normalized, ...timetableLink, ...struck })
     if (flags.neighborOnly || flags.anchor) return
     if (!isClosureCandidate(normalized)) {
       if (futureDatesInLine(normalized, today).length > 0) unused.push(normalized)
       return
     }
-    waiting = { line: normalized, ...struck, ...(before ? { before } : {}) }
-    candidates.push(waiting)
+    boxCandidates.push({ candidate: { line: normalized, ...struck, others: [] }, index: boxLines.length - 1 })
   }
   const hasTimetableLink = ($root: cheerio.Cheerio<AnyNode>): boolean =>
     ($root.find('a[href]').addBack('a[href]').toArray() as Element[]).some(isTarget)
 
   for (const box of $(CONFIG.announceBoxSelector).toArray() as Element[]) {
     if (usedNodes.has(box)) continue // md-box 直下のアンカーで、ボックス全体を lineText に使った
-    previous = null
-    waiting = null
+    boxLines = []
+    boxCandidates = []
     // 取り消し線: 行（区間）の中、行の要素そのもの、ボックスの祖先のどれかにあるもの
     const boxStruck = $(box).closest(STRUCK_SELECTOR).length > 0
     const struckElement = (el: Element): boolean =>
@@ -377,6 +373,10 @@ function findUnusedDateLines(
         neighborOnly: usedNodes.has(node),
       })
     }
+    for (const { candidate, index } of boxCandidates) {
+      candidate.others = boxLines.filter((_, i) => i !== index)
+      candidates.push(candidate)
+    }
   }
   return { unused, closureCandidates: candidates }
 }
@@ -385,7 +385,7 @@ export interface ExtractResult {
   links: LinkInfo[]
   warnings: Warning[]
   /**
-   * 運休の注記の候補（正規化した行と、前後の行の事実。ページ上の順。FR-2 の 7【v1.33】）。
+   * 運休の注記の候補（正規化した行と、同じブロックのほかの行の事実。ページ上の順。FR-2 の 7【v1.33】）。
    * アンカーを含まない行だけ。自動で全便運休にするかは closureNotes.ts が決める
    */
   closureCandidates: ClosureCandidate[]

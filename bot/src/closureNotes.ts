@@ -10,8 +10,9 @@
  *   [見出し] 日付 [範囲の記号 日付] [は] [全便][臨時]運休 [します|です|となります|いたします] [。]
  * 日付の字句が決まった形（YYYY年M月D日（曜））から崩れた行（「日」の抜け・「/」・波ダッシュ以外の範囲の記号）は、
  * どの日付にも曜日を求め、書かれた曜日と実際の曜日の一致で日付と年を裏付ける。
- * 前後の行も、許可する形（時刻表リンクの行・許可の形の運休の行・お盆の実例の形の補足・時刻表の見出し）だけを問題なしとし、
- * それ以外の行や取り消し線があれば、形が合っても要確認（contextReason。extractLinks.ts は前後の行の事実だけを集める）。
+ * 同じブロック（md-box）のほかの行も、すべてが許可する形（時刻表リンクの行・許可の形の運休の行・お盆の実例の形の補足・時刻表の見出し）
+ * でなければならず、1 行でも外れる行や取り消し線があれば、形が合っても要確認（contextReason。2026-12-21 ユーザー決定:
+ * 自動化が完璧でなくメールが増えてよいので単純にする。extractLinks.ts はブロックの行の事実だけを集める）。
  * 運休の日付は state に持たず、毎回ページの行から求め直す（取り込めなかったイベントの日と同じ考え方）。
  * ここは純関数だけを置く（extractLinks.ts は候補を集めるだけ、plan.ts が入れる先と警告を決める）。
  */
@@ -167,7 +168,7 @@ export function coverDatesOf(line: string, today: string): string[] {
   return [...new Set(all)].filter((d) => !isBefore(d, today)).sort()
 }
 
-/** 行の形だけでの判定の結果（前後の行との関係は judgeClosureLines が見る） */
+/** 行の形だけでの判定の結果（同じブロックのほかの行との関係は judgeClosureLines が見る） */
 export type RuleResult =
   /** 読める日付がすべて今日より前（何もしない。警告も出さない） */
   | { kind: 'past' }
@@ -247,7 +248,7 @@ function checkShape(shape: Shape, today: string): { dates: string[] } | { reason
 }
 
 // ---------------------------------------------------------------------------
-// 前後の行（許可する形だけを問題なしとする。判定は contextReason の 1 か所）
+// 同じブロックのほかの行（許可する形だけを問題なしとする。判定は contextReason の 1 か所）
 // ---------------------------------------------------------------------------
 
 /** 行頭が「→」「⇒」 */
@@ -259,47 +260,49 @@ const ARROW_LINE_RE = /^[→⇒]/
 const SUPPLEMENT_RE =
   /^(?:\d{4}年)?\d{1,2}月\d{1,2}日(?:[（(][日月火水木金土](?:・祝)?[）)])?(?:[\p{sc=Han}\p{sc=Katakana}ー]{1,6}発)?\d{1,2}[:：]\d{2}(?:最終|始発)時刻$/u
 /** 時刻表の見出しの行（実例「【 令和8年度 前期 スクールバス時刻表 】」） */
-const TIMETABLE_HEADING_RE = /^【.*時刻表.*】$/
+const TIMETABLE_HEADING_RE = /^[・\s]*【[^】]*スクールバス時刻表\s*】$/
 
 /**
- * 運休の候補の前後にあってよい行（取り消し線の無いもの）:
- *   (a) 時刻表リンクの行 (b) 運休の注記の許可の形（FORM_RE）に合う行 (c) お盆の実例の形の「→」の補足
- *   (d) 時刻表の見出し（【…時刻表…】）か、告知ボックスの題（CONFIG.closureNeutralTitles）
- * 前後に行が無い（ボックスの先頭・末尾）のも問題なし。これ以外の行は、見出し・但し書き・訂正の可能性がある
+ * 運休の候補と同じボックスにあってよい行（取り消し線の無いもの）:
+ *   (a) 時刻表リンクの行（リンクの適用日にまとめた見出しの行を含む。「運休」を含む行は除く）
+ *   (b) 運休の注記の許可の形（FORM_RE）に合う行
+ *   (c) お盆の実例の形の「→」の補足（日付が候補の運休の日 closureDates に入るものは除く。運休の日に便があると読める）
+ *   (d) 時刻表の見出し（【…スクールバス時刻表】）か、告知ボックスの題（CONFIG.closureNeutralTitles）
+ * これ以外の行は、見出し・但し書き・訂正の可能性がある
  */
-function isNeutralNeighbor(neighbor: ClosureNeighbor): boolean {
-  if (neighbor.struck) return false
-  const { text } = neighbor
+function isNeutralLine(line: ClosureNeighbor, closureDates: string[], today: string): boolean {
+  if (line.struck) return false
+  const { text } = line
+  if (ARROW_LINE_RE.test(text) && SUPPLEMENT_RE.test(closureBody(text))) {
+    const date = looseDates(text, today)[0]?.date
+    return date !== undefined && !closureDates.includes(date)
+  }
   return (
-    neighbor.timetableLink === true ||
+    (line.timetableLink === true && !text.includes(CONFIG.closureKeyword)) ||
     readShape(text) !== null ||
-    (ARROW_LINE_RE.test(text) && SUPPLEMENT_RE.test(closureBody(text))) ||
     TIMETABLE_HEADING_RE.test(text) ||
     CONFIG.closureNeutralTitles.includes(text)
   )
 }
 
-/** 前後の行の理由（問題なしなら null） */
-function neighborReason(side: '直前' | '直後', neighbor: ClosureNeighbor | undefined): string | null {
-  if (!neighbor || isNeutralNeighbor(neighbor)) return null
-  return neighbor.struck
-    ? `${side}の行に取り消し線があります（訂正の可能性があります）「${neighbor.text}」`
-    : `${side}の行が、問題なしとする形（時刻表リンクの行・決まった書き方の運休の注記・最終／始発時刻の補足・時刻表の見出し）` +
-        `ではありません（見出し・但し書き・訂正の可能性があります）「${neighbor.text}」`
-}
-
-/** 前後の行との関係で要確認にする理由（無ければ null。形の判定 judgeByRule より先に見る） */
-function contextReason({ line, struck, before, after }: ClosureCandidate): string | null {
+/**
+ * 同じボックスのほかの行との関係で要確認にする理由（無ければ null。形の判定 judgeByRule より先に見る）。
+ * closureDates は形で読めた運休の日（形に合わない行は空。どのみち要確認）
+ */
+function contextReason({ line, struck, others = [] }: ClosureCandidate,closureDates: string[], today: string): string | null {
   if (struck) return '行に取り消し線があります（訂正・取り消しの可能性があります）'
-  const reason = neighborReason('直前', before) ?? neighborReason('直後', after)
-  if (reason) return reason
-  // 運休の注記が 2 つ続き、後ろが「→」で始まる（前の注記の訂正の可能性）。両方を要確認にする
-  // （ここに来た前後の運休の行は、許可の形に合う行だけ）
-  const isClosureForm = (text: string): boolean => readShape(text) !== null
-  const arrowPair =
-    (before !== undefined && isClosureForm(before.text) && ARROW_LINE_RE.test(line)) ||
-    (after !== undefined && isClosureForm(after.text) && ARROW_LINE_RE.test(after.text))
-  return arrowPair ? '運休の行が続き、後ろの行が「→」で始まります（訂正の可能性があります）' : null
+  const odd = others.find((other) => !isNeutralLine(other, closureDates, today))
+  if (odd) {
+    return odd.struck
+      ? `同じブロックの行に取り消し線があります（訂正の可能性があります）「${odd.text}」`
+      : '同じブロックの行が、問題なしとする形（時刻表リンクの行・決まった書き方の運休の注記・最終／始発時刻の補足・時刻表の見出し）' +
+          `ではありません（見出し・但し書き・訂正の可能性があります）「${odd.text}」`
+  }
+  // 運休の注記が同じブロックに 2 つあり、どちらかが「→」で始まる（訂正の可能性）。両方を要確認にする
+  const arrowPair = others.some(
+    (other) => readShape(other.text) !== null && (ARROW_LINE_RE.test(line) || ARROW_LINE_RE.test(other.text)),
+  )
+  return arrowPair ? '同じブロックに運休の行が 2 つあり、どちらかが「→」で始まります（訂正の可能性があります）' : null
 }
 
 /** 運休の注記 1 行の判定（過去の注記は含めない） */
@@ -317,7 +320,7 @@ export interface ClosureNote {
 }
 
 /**
- * 運休の注記の候補を判定する（過ぎた注記は落とす）。前後の行との関係（contextReason）があれば、形が合っても要確認。
+ * 運休の注記の候補を判定する（過ぎた注記は落とす）。同じブロックのほかの行との関係（contextReason）があれば、形が合っても要確認。
  * それ以外は judgeByRule のとおり。同じ行が 2 か所にあれば 1 件にまとめ、1 か所でも要確認なら要確認
  */
 export function judgeClosureLines(candidates: ClosureCandidate[], today: string): ClosureNote[] {
@@ -326,7 +329,8 @@ export function judgeClosureLines(candidates: ClosureCandidate[], today: string)
     const { line } = candidate
     const rule = judgeByRule(line, today)
     if (rule.kind === 'past') continue
-    const reason = contextReason(candidate) ?? (rule.kind === 'unconfirmed' ? rule.reason : undefined)
+    const closureDates = rule.kind === 'confirmed' ? rule.dates : []
+    const reason = contextReason(candidate, closureDates, today) ?? (rule.kind === 'unconfirmed' ? rule.reason : undefined)
     const known = notes.get(line)
     if (known && (known.status === 'unconfirmed' || reason === undefined)) continue
     const coverDates = coverDatesOf(line, today)
