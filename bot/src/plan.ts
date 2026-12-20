@@ -17,7 +17,7 @@ import {
   MANAGED_CATEGORIES,
   type CalendarResult,
 } from './calendar.js'
-import { judgeClosureLines, type ClosureNote } from './closureNotes.js'
+import { judgeClosureLines, nextClosureReads, type ClosureNote, type ClosureReadResults } from './closureNotes.js'
 import { CONFIG } from './config.js'
 import { pruneEvents, type ChangeDecision } from './detectChanges.js'
 import { readTimetable as readTimetableFromRepo, timetableExists as timetableExistsInRepo } from './files.js'
@@ -78,6 +78,11 @@ export interface PlanInput {
    * 省略すると運休の注記を読まない（前回張った全便運休は外れ、closure_note_removed が出る）
    */
   closureLines?: string[]
+  /**
+   * この実行で運休の注記を Gemini で読んだ結果（closureNotes.ts の readClosureLines）。
+   * 控え（state.closure_reads）に無い行で、これにも無い行は要確認になる
+   */
+  closureReads?: ClosureReadResults
 }
 
 /** 運休の注記 1 行の判定と、カレンダーでの結果（通知メール用。FR-2 の 7【v1.33】） */
@@ -584,7 +589,10 @@ export function buildPlan(input: PlanInput): PlanOutput {
     ...Object.values(nextState.events ?? {}).flatMap((entry) => entry.dates),
     ...input.decisions.filter((d) => d.link.kind === 'event').flatMap((d) => d.link.dates ?? []),
   ])
-  const closureNotes: ClosureNoteResult[] = judgeClosureLines(input.closureLines ?? [], input.today).map((note) => {
+  const closureNotes: ClosureNoteResult[] = judgeClosureLines(input.closureLines ?? [], input.today, {
+    ...(input.state.closure_reads ? { cache: input.state.closure_reads } : {}),
+    ...(input.closureReads ? { results: input.closureReads } : {}),
+  }).map((note) => {
     const future = note.dates.filter((date) => !isBefore(date, input.today))
     return { ...note, closedDates: [], conflictDates: future.filter((date) => eventDays.has(date)) }
   })
@@ -719,6 +727,18 @@ export function buildPlan(input: PlanInput): PlanOutput {
   nextState.managed_overrides = calendar.managed
   if (Object.keys(calendar.suppressed).length > 0) nextState.suppressed_overrides = calendar.suppressed
   else delete nextState.suppressed_overrides
+
+  // 運休の注記を Gemini で読んだ控え。候補の行を渡されなかった呼び出しでは触らない
+  if (input.closureLines) {
+    const reads = nextClosureReads(
+      input.state.closure_reads,
+      input.closureLines,
+      input.closureReads,
+      input.extractionHealthy ?? true,
+    )
+    if (reads) nextState.closure_reads = reads
+    else delete nextState.closure_reads
+  }
 
   for (const fileName of calendar.deletions) {
     filePlans.push({ op: 'delete', fileName, kind: 'event' })

@@ -8,11 +8,12 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { CLOSURE_VIA_LABEL, closureLineKey, closureReadTargets, type ClosureReadResults } from '../src/closureNotes.js'
 import { extractLinks } from '../src/extractLinks.js'
 import { buildPlan, type PlanInput } from '../src/plan.js'
 import { buildReport } from '../src/report.js'
 import { eachDate } from '../src/time.js'
-import type { State } from '../src/types.js'
+import type { State, StateClosureRead } from '../src/types.js'
 
 const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures')
 const SNAPSHOT_1220 = readFileSync(path.join(FIXTURES, 'page_snapshot_20261220.html'), 'utf-8')
@@ -99,6 +100,137 @@ describe('実物の年末年始の行（2026-12-20 のページ）', () => {
       state: { version: 1, managed_overrides: { special: {}, event: {}, vacation: managed, holiday: {} } },
     })
     expect(closureWarnings(planned).map((w) => w.code)).toEqual(['closure_note_unconfirmed'])
+  })
+})
+
+describe('実物の年末年始の行 × Gemini（控えあり・控えなし・API 失敗）× 人の指定', () => {
+  const key = closureLineKey(NEW_YEAR)
+  const READ = {
+    kind: 'all_day',
+    periods: [
+      {
+        start_year: 2026,
+        start_month: 12,
+        start_day: 28,
+        start_weekday: '月',
+        end_year: 2027,
+        end_month: 1,
+        end_day: 3,
+        end_weekday: '日',
+      },
+    ],
+  }
+  const record: StateClosureRead = { line: NEW_YEAR, ...READ, read_at: '2026-12-20T00:30:00+09:00' }
+  const cached: State = { version: 1, closure_reads: { [key]: record } }
+  const freshRead: ClosureReadResults = { fresh: new Map([[key, { record, majority: false }]]), failures: new Map() }
+  const apiFailed: ClosureReadResults = { fresh: new Map(), failures: new Map([[key, 'Gemini の呼び出しに失敗しました: 503']]) }
+
+  type Source = 'cached' | 'fresh' | 'none' | 'failed'
+  const input = (source: Source): Partial<PlanInput> => {
+    if (source === 'cached') return { state: cached }
+    if (source === 'fresh') return { closureReads: freshRead }
+    if (source === 'failed') return { closureReads: apiFailed }
+    return {}
+  }
+
+  // [今日, 読み取り, 人の指定, Bot が全便運休にする日, 運休の注記の警告]
+  it.each<[string, Source, boolean, string[], string[]]>([
+    ['2026-12-20', 'fresh', false, NEW_YEAR_DAYS, []],
+    ['2026-12-20', 'fresh', true, [], []],
+    ['2026-12-20', 'cached', false, NEW_YEAR_DAYS, []],
+    ['2026-12-20', 'cached', true, [], []],
+    ['2026-12-20', 'none', false, [], ['closure_note_unconfirmed']],
+    ['2026-12-20', 'none', true, [], []],
+    ['2026-12-20', 'failed', false, [], ['closure_note_unconfirmed']],
+    ['2026-12-20', 'failed', true, [], []],
+    // 12/29: 規則で読める今日以降の日付は 0 個。控えがあれば残りの日を張り続け、無ければ要確認
+    ['2026-12-29', 'cached', false, eachDate('2026-12-29', '2027-01-03'), []],
+    ['2026-12-29', 'cached', true, [], []],
+    ['2026-12-29', 'none', false, [], ['closure_note_unconfirmed']],
+    ['2026-12-29', 'none', true, [], []],
+    ['2026-12-29', 'failed', false, [], ['closure_note_unconfirmed']],
+    ['2026-12-29', 'failed', true, [], []],
+    // 1/4 以降は張らず、警告も出さない
+    ['2027-01-04', 'cached', false, [], []],
+    ['2027-01-04', 'cached', true, [], []],
+    ['2027-01-04', 'none', false, [], []],
+    ['2027-01-04', 'failed', true, [], []],
+  ])('今日 %s・読み取り %s・人の指定 %s', (today, source, human, closed, expected) => {
+    const planned = plan({
+      closureLines: [NEW_YEAR],
+      today,
+      liveOverrides: human ? { ...HUMAN_NEW_YEAR } : {},
+      ...input(source),
+    })
+    expect(Object.keys(planned.calendar.managed.closed ?? {})).toEqual(closed)
+    for (const date of closed) expect(planned.calendar.nextOverrides[date]).toBe('timetable_closed')
+    if (human) expect(planned.calendar.nextOverrides).toEqual(HUMAN_NEW_YEAR)
+    expect(closureWarnings(planned).map((w) => w.code)).toEqual(expected)
+  })
+
+  it('今回読めた答えを控えに残し、翌日はその控えで張る（同じ日の再実行でも state は変わらない）', () => {
+    const first = plan({ closureLines: [NEW_YEAR], today: '2026-12-20', closureReads: freshRead })
+    expect(first.nextState.closure_reads).toEqual({ [key]: record })
+    expect(first.closureNotes[0]!.via).toBe('gemini_match')
+    const next = plan({
+      closureLines: [NEW_YEAR],
+      today: '2026-12-21',
+      state: first.nextState,
+      liveOverrides: first.calendar.nextOverrides,
+    })
+    expect(next.closureNotes[0]).toMatchObject({ via: 'gemini_cached', closedDates: NEW_YEAR_DAYS })
+    expect(next.calendar.changes).toEqual([])
+    expect(next.nextState.closure_reads).toEqual(first.nextState.closure_reads)
+  })
+
+  it('API が失敗した回は控えを作らない（翌日に読み直す）', () => {
+    const planned = plan({ closureLines: [NEW_YEAR], today: '2026-12-20', closureReads: apiFailed })
+    expect(planned.nextState.closure_reads).toBeUndefined()
+    expect(closureWarnings(planned)[0]!.message).toContain('Gemini で読めませんでした（Gemini の呼び出しに失敗しました: 503）')
+  })
+
+  it('行がページから消えたら控えを捨て、張っていた今日以降の運休を外して closure_note_removed を出す', () => {
+    const first = plan({ closureLines: [NEW_YEAR], today: '2026-12-29', state: cached })
+    const removed = plan({
+      closureLines: [],
+      today: '2026-12-30',
+      state: first.nextState,
+      liveOverrides: first.calendar.nextOverrides,
+    })
+    expect(removed.nextState.closure_reads).toBeUndefined()
+    expect(removed.calendar.nextOverrides).toEqual({})
+    expect(closureWarnings(removed).map((w) => w.code)).toEqual(['closure_note_removed'])
+  })
+
+  it('3 回とも一致しなかった控えは張らず、要確認にする（読み直さない）', () => {
+    const planned = plan({
+      closureLines: [NEW_YEAR],
+      today: '2026-12-20',
+      state: { version: 1, closure_reads: { [key]: { line: NEW_YEAR, kind: 'unstable', periods: [], read_at: 'x' } } },
+    })
+    expect(planned.calendar.managed.closed).toEqual({})
+    expect(closureWarnings(planned)[0]!.message).toContain('3 回読んでも結果が一致しませんでした')
+    expect(closureReadTargets([NEW_YEAR], planned.nextState.closure_reads, '2026-12-21')).toEqual([])
+  })
+
+  it('Gemini で張った日のメールの表に「読み方」を出す', () => {
+    const planned = plan({ closureLines: [NEW_YEAR], today: '2026-12-20', closureReads: freshRead })
+    const report = buildReport({
+      runAt: '2026-12-20T00:30:00+09:00',
+      fallbackUsed: false,
+      files: [],
+      overrideChanges: planned.calendar.changes,
+      deletions: [],
+      warnings: planned.warnings,
+      ocrStats: { matched: 0, total: 0, majority: 0 },
+      validationFailures: [],
+      closureNotes: planned.closureNotes.map((n) => ({
+        line: n.line,
+        ...(n.via ? { via: CLOSURE_VIA_LABEL[n.via] } : {}),
+        closedDates: n.closedDates,
+      })),
+    })
+    expect(report).toContain(`| ${NEW_YEAR_DAYS.join(', ')} | ${NEW_YEAR} | Gemini・一致 |`)
   })
 })
 

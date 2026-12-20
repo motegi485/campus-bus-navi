@@ -32,7 +32,7 @@ import {
   type AcademicResult,
 } from './academicCalendar.js'
 import { botOwnedEventIds, isManualEventDate, isPastCleanupOnly } from './calendar.js'
-import { CLOSURE_VIA_LABEL } from './closureNotes.js'
+import { CLOSURE_VIA_LABEL, closureReadTargets, readClosureLines } from './closureNotes.js'
 import { buildAppliedFooter, buildReport, buildStepSummary, formatWarning, linkDates, oneLine } from './report.js'
 import {
   readState,
@@ -188,8 +188,11 @@ async function main(): Promise<void> {
   const ocrStats = { matched: 0, total: 0, majority: 0 }
   let ocrClient: OcrClient | null = null
 
-  // 学年暦の PDF も同じクライアント（同じ呼び出し上限）で読む
-  const ocrTargetCount = ocrTargets.length + academicReadTargets.length
+  // 規則で読めない運休の注記の行（控えの無いもの）も、同じクライアントで読む（FR-2 の 7【v1.33】）
+  const closureTargets = closureReadTargets(extracted.closureLines, state.closure_reads, today)
+
+  // 学年暦の PDF・運休の注記も同じクライアント（同じ呼び出し上限）で読む
+  const ocrTargetCount = ocrTargets.length + academicReadTargets.length + closureTargets.length
   if (ocrTargetCount > 0) {
     if (!apiKey) {
       if (isDryRun || skipOcr) {
@@ -245,6 +248,15 @@ async function main(): Promise<void> {
       log('ocr', `${decision.key}: 成功（${outcome.attempts}回読み${outcome.majority ? '・多数決採用' : '・一致'}）`)
     }
   }
+
+  // ---- 7''. 運休の注記の読み取り（FR-2 の 7【v1.33】）。event の後・学年暦の前に読む ----
+  // 呼び出しがどう失敗しても実行は止めず、その行は要確認になる（翌日に読み直す）
+  const closureReads = await readClosureLines(closureTargets, ocrClient, {
+    noReaderReason: skipOcr ? 'SKIP_OCR=1 のため読み取りませんでした' : 'GEMINI_API_KEY が無いため読み取りませんでした',
+    skipReason: () => (ocrClient ? ocrSkipReason(ocrClient) : null),
+    runAt,
+    log: (message) => log('closureNotes', message),
+  })
 
   // ---- 7'. 学年暦の読み取り（FR-13）。event の後に読む（event のほうが適用日が近いため） ----
   const academicResults: AcademicResult[] = []
@@ -318,6 +330,7 @@ async function main(): Promise<void> {
     extractionHealthy: classified.length > 0,
     academic: { results: academicResults, pageHealthy: academicPageHealthy },
     closureLines: extracted.closureLines,
+    closureReads,
   })
   warnings.push(...planned.warnings)
   if (holidaysResult.source) planned.nextState.holidays_source = holidaysResult.source

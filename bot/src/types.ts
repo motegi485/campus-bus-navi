@@ -190,6 +190,41 @@ export interface RejectedImage {
   checked_at: string
 }
 
+/**
+ * Gemini が運休の注記 1 行から読んだ期間 1 件（FR-2 の 7【v1.33】）。行に書かれたとおりの値で、補わない。
+ * 年は書かれていなければ 0、曜日は日付のすぐ後の括弧の字（1 文字）か空文字。1 日だけなら start と end が同じ
+ */
+export interface ClosurePeriodRead {
+  start_year: number
+  start_month: number
+  start_day: number
+  start_weekday: string
+  end_year: number
+  end_month: number
+  end_day: number
+  end_weekday: string
+}
+
+/** Gemini が運休の注記 1 行を読んだ結果（FR-2 の 7【v1.33】） */
+export interface ClosureRead {
+  /** "all_day"（書かれた日の全便の運休）/ "partial"（一部の便・時間帯）/ "unclear"（条件付き・判断できない）。値は検査で確かめる */
+  kind: string
+  periods: ClosurePeriodRead[]
+}
+
+/**
+ * 運休の注記を Gemini で読んだ控え（state.closure_reads の値。FR-2 の 7【v1.33】）。
+ * 同じ行を毎日読み直して Gemini の枠を使わないため。行がページから消えたら捨てる（rejected_images と同じ寿命）。
+ * 張るかどうかは毎回、行の数字と曜日で検査し直す（控えそのものは運休の日付ではない）。
+ * 2 回読み照合で一致・多数決したものと、3 回とも一致しなかったもの（kind は "unstable"、periods は空）だけを残す。
+ * 呼び出しの失敗・見送りは残さない（翌日に読み直す）
+ */
+export interface StateClosureRead extends ClosureRead {
+  /** 読んだ行（正規化済み）。キーはこの行の SHA-256 */
+  line: string
+  read_at: string
+}
+
 export interface StateSpecial {
   url: string
   /** 掲示行のテキスト（レポート表示用） */
@@ -285,6 +320,11 @@ export interface State {
   ocr_usage?: { date: string; calls: number }
   /** 画像の内容を理由に拒否した event 画像（キーは正規化 URL）。掲示から消えたら捨てる */
   rejected_images?: Record<string, RejectedImage>
+  /**
+   * 運休の注記を Gemini で読んだ控え（キーは行の SHA-256。FR-2 の 7【v1.33】）。行がページから消えたら捨てる。
+   * 後から追加した任意キーなので、旧 state.json には無い
+   */
+  closure_reads?: Record<string, StateClosureRead>
   /**
    * 学年暦（FR-13【v1.19】）。キーは年度（"2026" = 2026-04-01〜2027-03-31）。
    * リンクが教務課ページから消えても年度末までは残し、過ぎたら捨てる。
