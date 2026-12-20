@@ -279,6 +279,78 @@ describe('追加: 運休の注記の候補（closureLines）', () => {
     expect(extractLinks(html, undefined, '2026-12-20').closureLines).toEqual(['1月3日（日）は運休します', '1月4日（月）は運休'])
   })
 
+  // 再確認の (B): 空の行で直前の行の記憶が消え、後ろの 1 日だけが規則で確定していた（実ページにも <p>&nbsp;</p> がある）
+  it.each([
+    ['&nbsp; の段落', '<p>&nbsp;</p>'],
+    ['空白だけの段落', '<p> </p>'],
+    ['<br> だけの段落', '<p><br></p>'],
+    ['空の段落が 2 つ', '<p>&nbsp;</p><p>&nbsp;</p>'],
+  ])('範囲の記号で終わる行と候補の間に空の行（%s）があっても、記号を付けて要確認にする', (_name, empty) => {
+    const today = '2026-12-20'
+    const html = box(`<p>2026年9月24日（木）～ ${anchor('a')}</p><p>※12月28日（月）～</p>${empty}<p>1月3日（日）は運休します</p>`)
+    const { closureLines } = extractLinks(html, undefined, today)
+    expect(closureLines).toEqual(['～ 1月3日（日）は運休します'])
+    expect(judgeClosureLines(closureLines, today)[0]).toMatchObject({ status: 'unconfirmed' })
+  })
+
+  it.each([
+    ['及び', '※12月28日（月）及び'],
+    ['読点', '※12月28日（月）、'],
+    ['中黒', '※12月28日（月）・'],
+    ['と', '※12月28日（月）と'],
+  ])('直前の行が列挙の区切り（%s）で終わる候補は要確認にする（前の行の日を落として 1 日だけ張らない）', (_name, previous) => {
+    const today = '2026-12-20'
+    const html = box(`<p>2026年9月24日（木）～ ${anchor('a')}</p><p>${previous}</p><p>&nbsp;</p><p>1月3日（日）は運休します</p>`)
+    const { closureLines } = extractLinks(html, undefined, today)
+    expect(closureLines).toEqual(['［前の行から続く列挙］ 1月3日（日）は運休します'])
+    expect(judgeClosureLines(closureLines, today)[0]).toMatchObject({
+      status: 'unconfirmed',
+      reason: expect.stringContaining('前の行から続く列挙の可能性'),
+    })
+  })
+
+  // 再確認の (C): 訂正の矢印・取り消し線の行が、両方とも規則で確定していた
+  it('運休の候補の次の「→」の運休の候補は、両方を要確認にする（訂正の可能性）', () => {
+    const today = '2026-12-20'
+    const html = box(`<p>2026年9月24日（木）～ ${anchor('a')}</p><p>● 12月28日（月）は運休します</p><p>&nbsp;</p><p>→ 12月29日（火）は運休します</p>`)
+    const { closureLines } = extractLinks(html, undefined, today)
+    expect(closureLines).toEqual(['［矢印で続く運休の行］ ● 12月28日（月）は運休します', '［矢印で続く運休の行］ → 12月29日（火）は運休します'])
+    expect(judgeClosureLines(closureLines, today).map((n) => [n.status, n.reason])).toEqual([
+      ['unconfirmed', expect.stringContaining('訂正の可能性')],
+      ['unconfirmed', expect.stringContaining('訂正の可能性')],
+    ])
+  })
+
+  it.each([
+    ['s', '<p><s>● 12月28日（月）は運休します</s></p><p>→ 12月29日（火）は運休します</p>'],
+    ['del', '<p><del>12月28日（月）は運休します</del></p><p>12月29日（火）は運休します</p>'],
+    ['strike（span の中）', '<p><span><strike>12月28日（月）は運休します</strike></span></p><p>12月29日（火）は運休します</p>'],
+  ])('取り消し線（%s）のある候補と、その次の候補を要確認にする', (_name, inner) => {
+    const today = '2026-12-20'
+    const { closureLines } = extractLinks(box(`<p>2026年9月24日（木）～ ${anchor('a')}</p>${inner}`), undefined, today)
+    expect(closureLines).toHaveLength(2)
+    expect(closureLines[0]).toMatch(/^［取り消し線のある行］ /)
+    expect(closureLines[1]).toMatch(/^［直前の行に取り消し線］ /)
+    expect(judgeClosureLines(closureLines, today).map((n) => n.status)).toEqual(['unconfirmed', 'unconfirmed'])
+  })
+
+  it('行の一部に取り消し線がある候補も要確認にする（「<del>12月28日（月）</del>12月29日（火）は運休します」を 2 日の列挙と読まない）', () => {
+    const today = '2026-12-20'
+    const html = box(`<p>2026年9月24日（木）～ ${anchor('a')}</p><p><del>12月28日（月）</del>12月29日（火）は運休します</p>`)
+    const { closureLines } = extractLinks(html, undefined, today)
+    expect(judgeClosureLines(closureLines, today)).toEqual([
+      expect.objectContaining({ status: 'unconfirmed', reason: expect.stringContaining('取り消し線') }),
+    ])
+  })
+
+  it('お盆の実例（直前はリンクの無い「→ 8月12日…最終時刻」の行、その上はリンクの行）は、規則で 8/13〜15 に確定するまま', () => {
+    const { closureLines } = extractLinks(readFixture('page_snapshot_20260801.html'), undefined, TODAY)
+    expect(closureLines).toEqual(['→ 2026年 8月13日（木）～ 8月15日（土） 運休'])
+    expect(judgeClosureLines(closureLines, TODAY)).toEqual([
+      expect.objectContaining({ status: 'confirmed', dates: ['2026-08-13', '2026-08-14', '2026-08-15'], via: 'rule' }),
+    ])
+  })
+
   // 見直しの指摘 9: 日付の無い見出しの「運休」でリンク行のまとめを止めない（リンク行の読み方を変えない）
   it('日付の無い「● 運休と特別ダイヤのお知らせ」は見出しとしてまとめる（v1.33 の前と同じ）', () => {
     const html = box(`<p>● 運休と特別ダイヤのお知らせ</p><p>2026年10月3日（土）</p><p>10月10日（土） ${anchor('a')}</p>`)

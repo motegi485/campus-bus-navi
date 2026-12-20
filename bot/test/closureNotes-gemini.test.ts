@@ -161,6 +161,38 @@ describe('年の書かれていない年またぎの注記を控えから張る'
   })
 })
 
+// 再確認の (A): 運休でない日付が「運休」より前にあると、G2 は運休でない日まで運休とした誤答だけを通していた
+describe('日付の間に区切り・範囲の記号・曜日の括弧以外の文字がある行は Gemini に回さない', () => {
+  it.each([
+    ['授業日（年なし）', '12月26日（土）は授業日、12月28日（月）～1月3日（日）は運休', allDay(p([0, 12, 26, '土']), p([0, 12, 28, '月'], [0, 1, 3, '日']))],
+    ['授業日（年あり）', '2027年1月4日（月）は授業日、2026年12月28日（月）～2027年1月3日（日）は運休', allDay(p([2027, 1, 4, '月']), p([2026, 12, 28, '月'], [2027, 1, 3, '日']))],
+    ['1 日だけ', '12月26日（土）窓口は開室、12月28日（月）は運休', allDay(p([0, 12, 26, '土']), p([0, 12, 28, '月']))],
+  ])('%s: 読まずに要確認。誤答の控えがあっても張らない', (_name, line, wrong) => {
+    expect(closureReadTargets([line], undefined, TODAY)).toEqual([])
+    const cache = { [closureLineKey(line)]: { line, ...wrong, read_at: 'x' } }
+    expect(judgeClosureLines([line], TODAY, { cache })).toEqual([expect.objectContaining({ status: 'unconfirmed', dates: [] })])
+  })
+
+  it('間が区切り・範囲の記号・曜日の括弧だけの行（実物の年末年始、「8月13日～15日」）は今までどおり回す', () => {
+    expect(closureReadTargets([NEW_YEAR, '8月13日（木）～15日（土）は運休いたします。'], undefined, '2026-08-01')).toEqual([
+      NEW_YEAR,
+      '8月13日（木）～15日（土）は運休いたします。',
+    ])
+  })
+})
+
+// 再確認の (D): 「∼」(U+223C)・「乃至」・「迄」が範囲の記号に入っておらず、両端の 2 日だけの答えが通っていた
+describe('範囲の記号「∼」「乃至」「迄」', () => {
+  it.each([
+    ['∼', '12月28日（月）∼1月3日（日）は運休'],
+    ['乃至', '12月28日（月）乃至1月3日（日）は運休'],
+    ['から…迄', '12月28日（月）から1月3日（日）迄運休'],
+  ])('%s: 範囲の答えだけを通し、両端を 1 日ずつ答えたものは落とす', (_name, line) => {
+    expect(verifyClosureRead(line, allDay(p([0, 12, 28, '月'], [0, 1, 3, '日'])), TODAY)).toEqual({ ok: true, dates: NEW_YEAR_DAYS })
+    expect(verifyClosureRead(line, allDay(p([0, 12, 28, '月']), p([0, 1, 3, '日'])), TODAY)).toMatchObject({ ok: false })
+  })
+})
+
 describe('Gemini に回す行（closureReadTargets）', () => {
   it('規則で読めない書き方で、日付の数と曜日の数が合う行だけ。控えがあれば回さない', () => {
     const lines = [

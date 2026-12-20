@@ -14,10 +14,13 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { CONFIG } from './config.js'
 import {
+  CLOSURE_CONTEXT_TAGS,
+  ENUMERATION_SEPARATOR_SOURCE,
   findDateMatches,
   looseDateTokenRe,
   RANGE_MARK_AT_END_RE,
   RANGE_MARK_AT_START_RE,
+  rangeMarkInGapRe,
   rangeMarkRe,
   resolveDates,
   TILDE_RE,
@@ -45,9 +48,28 @@ const SEPARATOR_RE = /[、。,.・\s]/g
 /** 見出し（最初の日付より前）の文字数の上限。数字と範囲の記号は含めない */
 const HEADING_MAX_CHARS = 15
 /** 列挙の日付の間に許す区切り（読点・中黒・と・や・及び・空白）だけ */
-const ENUMERATION_GAP_RE = /^(?:[、，,・とや\s]|及び)*$/
+const ENUMERATION_GAP_RE = new RegExp(`^(?:${ENUMERATION_SEPARATOR_SOURCE}|\\s)*$`)
 /** 範囲の 2 つの日付の間に許すもの（波ダッシュ 1 つだけ。から・まで・ダッシュ類は規則では読まず Gemini に回す） */
 const RANGE_GAP_RE = new RegExp(`^\\s*${TILDE_RE.source}\\s*$`)
+
+/**
+ * 日付と日付の間の文字の種類（規則の C4 と、Gemini に回すかの判定で共通）。
+ *   separator: 区切りだけ / tilde: 波ダッシュ 1 つだけ / range: 区切りと範囲の記号（から・ダッシュ類など）だけ /
+ *   other: それ以外の文字がある（「12月26日（土）は授業日、12月28日（月）～…」。運休でない日が同じ行にある可能性）
+ */
+function gapKind(gap: string): 'separator' | 'tilde' | 'range' | 'other' {
+  if (ENUMERATION_GAP_RE.test(gap)) return 'separator'
+  if (RANGE_GAP_RE.test(gap)) return 'tilde'
+  return ENUMERATION_GAP_RE.test(gap.replace(rangeMarkInGapRe(), '')) ? 'range' : 'other'
+}
+
+/** 前後の行から付いた印（extractLinks.ts の CLOSURE_CONTEXT_TAGS）ごとの、要確認の理由 */
+const CONTEXT_TAG_REASONS: Record<keyof typeof CLOSURE_CONTEXT_TAGS, string> = {
+  struck: '行に取り消し線があります（訂正・取り消しの可能性があります）',
+  afterStruck: '直前の行に取り消し線があります（訂正の可能性があります）',
+  correction: '運休の行の次に「→」で始まる運休の行があります（訂正の可能性があります）',
+  enumeration: '直前の行が列挙の区切り（、・と・及び など）で終わるため、前の行から続く列挙の可能性があります',
+}
 /** 最後の日付の後ろに許す述語（区切りを除いて見る）。（は）（全便・臨時）運休（します 等） */
 const PREDICATE_RE = /^(?:は)?(?:全便|臨時){0,2}運休(?:します|です|となります|いたします)?$/
 /** 列挙で自動にする日付の数の上限（C4） */
@@ -88,11 +110,11 @@ function looseDates(line: string, today: string): string[] {
   return resolveClosureDates(raws, today).dates
 }
 
-/** 行の範囲の記号の数。始まりの「から」「より」と終わりの「まで」は対で 1 つと数える */
+/** 行の範囲の記号の数。始まりの「から」「より」と終わりの「まで」「迄」は対で 1 つと数える */
 function rangeMarkCount(line: string): number {
   const marks = line.match(rangeMarkRe()) ?? []
   const starts = marks.filter((m) => m === 'から' || m === 'より').length
-  const ends = marks.filter((m) => m === 'まで').length
+  const ends = marks.filter((m) => m === 'まで' || m === '迄').length
   return marks.length - starts - ends + Math.max(starts, ends)
 }
 
@@ -129,8 +151,8 @@ function arrangementOf(body: string, matches: RawDateMatch[]): { kind: 'single' 
   if (!PREDICATE_RE.test(body.slice(last.index + last.length).replace(SEPARATOR_RE, ''))) return shapeNg
   const gaps = matches.slice(1).map((m, i) => body.slice(matches[i]!.index + matches[i]!.length, m.index))
   if (gaps.length === 0) return { kind: 'single' }
-  if (gaps.length === 1 && RANGE_GAP_RE.test(gaps[0]!)) return { kind: 'range' }
-  if (matches.length <= ENUMERATION_MAX_DATES && gaps.every((gap) => ENUMERATION_GAP_RE.test(gap))) return { kind: 'enumeration' }
+  if (gaps.length === 1 && gapKind(gaps[0]!) === 'tilde') return { kind: 'range' }
+  if (matches.length <= ENUMERATION_MAX_DATES && gaps.every((gap) => gapKind(gap) === 'separator')) return { kind: 'enumeration' }
   return { reason: '日付の並びが決まった形（1 日・波ダッシュの範囲・区切りだけの列挙）に合いません' }
 }
 
@@ -159,6 +181,11 @@ export function judgeByRule(line: string, today: string): RuleResult {
   // 行頭の記号を除いた文。除外語・形はこれで見る
   const body = line.replace(LEADING_MARK_RE, '')
 
+  // 前後の行から付いた印（取り消し線・訂正の矢印・前の行から続く列挙。extractLinks.ts が付ける）
+  const tagged = (Object.keys(CLOSURE_CONTEXT_TAGS) as (keyof typeof CLOSURE_CONTEXT_TAGS)[]).find((k) =>
+    body.startsWith(CLOSURE_CONTEXT_TAGS[k]),
+  )
+  if (tagged) return unconfirmed(CONTEXT_TAG_REASONS[tagged])
   // C1: 「運休」がちょうど 1 回
   if (closureWordCount(body) !== 1) return unconfirmed('「運休」が 2 回以上書かれています')
   // C3: 一部の便・条件・時刻・予定・取消・否定・訂正・ほかの運行を表す語
@@ -231,13 +258,19 @@ function parenWeekdays(line: string): (string | undefined)[] {
  * Gemini に回す行か。規則で外れた理由が文の形（C2）か日付の並び（C4）だけで（irregular）、
  * 緩い形の日付の字句（月の無い日を含む）の数と、曜日の字のある括弧の数が同じ（1 つ以上）。
  * 曜日の書かれていない日付がある行は、答えを曜日で裏付けられないので回さず、要確認のメールにする（2026-12-20 ユーザー決定）。
- * 範囲の記号があるのに日付が 1 つだけの行（「12月28日（月）から運休」）は、閉じた範囲として裏付けられない（G2・G3 で必ず落ちる）ので回さない
+ * 範囲の記号があるのに日付が 1 つだけの行（「12月28日（月）から運休」）は、閉じた範囲として裏付けられない（G2・G3 で必ず落ちる）ので回さない。
+ * 日付と日付の間に、区切り・範囲の記号・曜日の括弧以外の文字がある行（「12月26日（土）は授業日、12月28日（月）～…」）も回さない
+ * （G2 は行の数字をすべて使う答えしか通さないので、運休でない日まで運休とした誤答だけが通る）
  */
 function isReadableLine(line: string, rule: RuleResult): boolean {
   if (rule.kind !== 'unconfirmed' || !rule.irregular) return false
   const weekdays = parenWeekdays(line)
   const tokens = looseTokenCount(line)
   if (tokens < 2 && rangeMarkCount(line) > 0) return false
+  // 緩い形の日付の字句の間（「28日」の「日」と曜日の括弧は除いて見る）
+  const found = [...line.matchAll(looseDateTokenRe())]
+  const gaps = found.slice(1).map((m, i) => line.slice(found[i]!.index + found[i]![0].length, m.index))
+  if (gaps.some((gap) => gapKind(gap.replace(/^\s*日/, '').replace(WEEKDAY_PAREN_RE, '')) === 'other')) return false
   return tokens > 0 && weekdays.length === tokens && weekdays.every((w) => w !== undefined)
 }
 

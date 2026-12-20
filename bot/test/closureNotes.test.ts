@@ -200,6 +200,8 @@ describe('指摘 1: 「から…まで」・ダッシュの範囲を列挙と読
     ['長音', '12月28日（月）ー1月3日（日）は運休'],
     ['em ダッシュ', '12月28日（月）—1月3日（日）は運休'],
     ['異体の波ダッシュ（∼）', '12月28日（月）∼1月3日（日）は運休'],
+    ['乃至', '12月28日（月）乃至1月3日（日）は運休'],
+    ['から…迄', '12月28日（月）から1月3日（日）迄運休'],
   ])('%s: 規則では張らず、書き方の崩れとして Gemini に回す', (_name, line) => {
     expect(expectNotConfirmed(line).irregular).toBe(true)
   })
@@ -296,13 +298,20 @@ describe('ページに残った過ぎた年なしの注記は警告を出さな�
     expect(judgeByRule(line, '2027-01-12')).toEqual({ kind: 'past' })
     expect(judgeClosureLines([line], '2027-01-12')).toEqual([])
   })
+})
 
-  it('既知の制約: 半年より長くページに残ると翌年の日付と読み、曜日の食い違いで要確認になる（自動では張らない）', () => {
-    const line = '12月28日（月）～1月3日（日）は運休'
-    expect(judgeClosureLines([line], '2027-06-29')).toEqual([])
-    expect(judgeClosureLines([line], '2027-06-30')).toEqual([
-      expect.objectContaining({ status: 'unconfirmed', reason: expect.stringContaining('2027-12-28 は火曜日') }),
-    ])
+// 再確認の (E): 過去や慣例の話の行が、見出しの中身を問わずに確定していた
+describe('過去や慣例の話は直接要確認', () => {
+  it.each([
+    ['例年', '例年 12月28日（月）は運休'],
+    ['昨年', '昨年は12月28日（月）は運休'],
+    ['前年', '前年 12月28日（月）は運休'],
+    ['去年', '去年 12月28日（月）は運休'],
+    ['毎年', '毎年 12月28日（月）は運休'],
+  ])('%s', (_name, line) => {
+    const result = expectNotConfirmed(line)
+    expect(result.reason).toContain('一部の便・条件・時刻・予定を表す語')
+    expect(result.irregular).toBe(false)
   })
 })
 
