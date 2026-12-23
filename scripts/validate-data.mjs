@@ -23,7 +23,7 @@ const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
 // 時刻表 ID はファイル名と URL（/data/timetables/<id>.json）の一部になり、画面・Service Worker・
 // 通知配信がそれぞれ ID から URL を組み立てる。区切り（/ .）や URL で意味を持つ文字を、
 // データが main に入る前に止める。
-// 形は、予約の受理時に同じ ID を検査する server/src/timetableSource.ts の TIMETABLE_ID と同じにする
+// 形は、予約の受理時と毎分の送信で同じ ID を検査する server/src/schedule.ts の TIMETABLE_ID_RE と同じにする
 // （ここを通った ID が、そちらで拒否されないようにするため。片方を変えるときは両方を変える）
 const TIMETABLE_ID_RE = /^timetable_[a-z0-9_]{1,64}$/
 const TIMETABLE_ID_RULE = '「timetable_」で始まり、続きは英小文字・数字・_ だけで 64 文字まで'

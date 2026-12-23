@@ -152,13 +152,13 @@ describe('validate-data.mjs: 時刻表 ID の形', () => {
     )
   })
 
-  it('通知配信の側の検査（server/src/timetableSource.ts）と同じ形である', () => {
-    // 検証器を通った ID が、予約の受理時に拒否されないこと。2 か所の正規表現を文字列で比べる
+  it('通知配信の側の検査（server/src/schedule.ts）と同じ形である', () => {
+    // 検証器を通った ID が、予約の受理時と毎分の送信で拒否されないこと。2 か所の正規表現を文字列で比べる
     const validator = readFileSync(repoPath('scripts', 'validate-data.mjs'), 'utf-8')
-    const reader = readFileSync(repoPath('server', 'src', 'timetableSource.ts'), 'utf-8')
+    const reader = readFileSync(repoPath('server', 'src', 'schedule.ts'), 'utf-8')
     // 行末は \r?$ で受ける（作業コピーの改行が CRLF でも一致させる）
     const validatorRe = /^const TIMETABLE_ID_RE = (\/.+\/)\r?$/m.exec(validator)?.[1]
-    const readerRe = /^const TIMETABLE_ID = (\/.+\/)\r?$/m.exec(reader)?.[1]
+    const readerRe = /^export const TIMETABLE_ID_RE = (\/.+\/)\r?$/m.exec(reader)?.[1]
     expect(validatorRe).toBeDefined()
     expect(validatorRe).toBe(readerRe)
   })

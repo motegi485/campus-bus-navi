@@ -17,14 +17,6 @@ export interface AssetFetcher {
   fetch(input: string): Promise<Response>
 }
 
-/**
- * 時刻表 ID の形。calendar_rules の値をパスへ埋め込む前の多層防御
- * （`../` などで別のファイルを読ませない）。
- * scripts/validate-data.mjs の TIMETABLE_ID_RE と同じ形にしてある（データが main に入る前に
- * 同じ規則で止める）。片方を変えるときは両方を変える。
- */
-const TIMETABLE_ID = /^timetable_[a-z0-9_]{1,64}$/
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -48,9 +40,7 @@ export async function loadTimetableFor(
   const rules = await readJson(assets, new URL('/data/calendar_rules.json', base))
   if (!isRecord(rules)) throw new Error('invalid-calendar-rules')
 
-  const timetableId: unknown = resolveTimetableId(rules as unknown as CalendarRules, now.dateKey, now.weekday)
-  if (typeof timetableId !== 'string' || !TIMETABLE_ID.test(timetableId)) throw new Error('invalid-timetable-id')
-
+  const timetableId = resolveTimetableId(rules as unknown as CalendarRules, now.dateKey, now.weekday)
   const timetable = await readJson(assets, new URL(`/data/timetables/${timetableId}.json`, base))
   if (!isRecord(timetable) || !isRecord(timetable.routes)) throw new Error('invalid-timetable')
 

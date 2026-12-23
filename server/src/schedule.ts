@@ -68,13 +68,27 @@ export function toJst(epochMs: number): JstMoment {
 // ── ダイヤの解決 ─────────────────────────────────────────────────────────────
 
 /**
+ * 時刻表 ID の形。calendar_rules の値を URL のパスへ埋め込む前の多層防御
+ * （`../` などで別のファイルを読ませない）。
+ * scripts/validate-data.mjs の TIMETABLE_ID_RE と同じ形にしてある（データが main に入る前に
+ * 同じ規則で止める）。片方を変えるときは両方を変える。
+ */
+export const TIMETABLE_ID_RE = /^timetable_[a-z0-9_]{1,64}$/
+
+/**
  * 適用すべき時刻表 ID を返す。
- * src/utils/resolveCalendar.ts と同じ規則（overrides > 曜日ルール）だが、
+ * 優先順は src/utils/resolveCalendar.ts と同じ（overrides > 曜日ルール）だが、
  * あちらは dayjs を受け取るため、こちらは日付キーと曜日で受ける。
+ *
+ * 規則が無い・ID の形が不正なときは、授業日ダイヤなどを推測せずに throw する
+ * （誤ったダイヤで予約を受理したり送ったりしない）。予約の受理は 503、Cron は実行の失敗になる。
  */
 export function resolveTimetableId(rules: CalendarRules, dateKey: string, weekday: number): string {
-  if (rules.overrides?.[dateKey]) return rules.overrides[dateKey]
-  return rules.default_rules?.[String(weekday)] ?? 'timetable_weekday'
+  const id: unknown = rules.overrides?.[dateKey] || rules.default_rules?.[String(weekday)]
+  if (typeof id !== 'string' || !TIMETABLE_ID_RE.test(id)) {
+    throw new Error(`calendar_rules.json から ${dateKey} の時刻表を決められません`)
+  }
+  return id
 }
 
 /** "HH:mm" を通算分に。src/utils/parseTime.ts と同じ規則（2 桁固定・範囲検査） */

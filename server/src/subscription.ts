@@ -98,7 +98,9 @@ export function parseSubscribeRequest(input: unknown): ParseResult<SubscribeRequ
   if (typeof input !== 'object' || input === null) return { ok: false, error: 'リクエストの形式が不正です' }
   const body = input as Record<string, unknown>
 
-  if (!isValidEndpoint(body.endpoint)) return { ok: false, error: 'endpoint が不正です' }
+  // 許可リストに無い push サービスを使うブラウザでは、正規のアプリからの登録でもここに来る。
+  // 端末はこの文をそのまま画面に出すので、利用者向けの言葉にする
+  if (!isValidEndpoint(body.endpoint)) return { ok: false, error: 'お使いのブラウザの通知サービスには対応していません' }
   if (!isNonEmptyString(body.p256dh) || body.p256dh.length > 256) return { ok: false, error: 'p256dh が不正です' }
   if (!isNonEmptyString(body.auth) || body.auth.length > 256) return { ok: false, error: 'auth が不正です' }
 

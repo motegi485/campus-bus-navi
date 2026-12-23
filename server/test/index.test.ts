@@ -215,6 +215,25 @@ describe('配信 Worker の既存入口を維持する', () => {
     })
   })
 
+  // 修正前は ID を検査せずに URL を組み立てていたので、別の実在する JSON を指す値だと
+  // 「便が無い」と判断して送信 0 件の成功で終わり、通知が止まったことに気づけなかった
+  it('カレンダーの時刻表 ID の形が不正なら、時刻表を取りに行かず Cron を失敗にする', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-15T17:01:00+09:00'))
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const fetch = vi.fn(async (url: string) => new Response(JSON.stringify(
+      url.endsWith('/data/calendar_rules.json') ? { default_rules: {}, overrides: { '2026-10-15': '../news' } } : { news: [] }
+    )))
+    vi.stubGlobal('fetch', fetch)
+    const env = environment()
+    env.statement.all.mockResolvedValue({ results: [{
+      id: 'r1', date_key: '2026-10-15', route: 'station_to_campus', departure: '17:10',
+      lead_minutes: 10, endpoint: 'https://fcm.googleapis.com/fcm/send/x',
+    }] } as never)
+    await expect(run(env.value)).rejects.toThrow('2026-10-15 の時刻表を決められません')
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['https://app.example.test/data/calendar_rules.json'])
+    expect(env.SENDER.get).not.toHaveBeenCalled()
+  })
+
   describe('静的 JSON の取得の打ち切り', () => {
     const due = [{
       id: 'r1', date_key: '2026-10-15', route: 'station_to_campus', departure: '17:10',

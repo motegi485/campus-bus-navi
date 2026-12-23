@@ -261,7 +261,21 @@ describe('POST /api/reminders の便の実在検査', () => {
     const json = await response.json() as { error: string; today: string }
     expect(json.today).toBe(toJst(Date.now()).dateKey)
     expect(json.error).toContain('時刻表に無い便')
+    // 画面にある操作（ホーム右上の更新ボタン）で案内する
+    expect(json.error).toContain('更新ボタン')
     expect(db.prepare).not.toHaveBeenCalled()
+    expect(db.batch).not.toHaveBeenCalled()
+  })
+
+  // 端末の購読だけが残り、設定が「オン」に見えている人に届く応答。
+  // 購読を作り直す操作（オフ → オン）を案内し、予約の行は作らない
+  it('購読の行が無い端末は 409 で、オフにしてオンにし直す操作を案内する', async () => {
+    const db = database()
+    db.statement.first.mockResolvedValue(null)
+    const response = await invoke(saveReminders, request(body(['08:10'])), db)
+    expect(response.status).toBe(409)
+    const json = await response.json() as { error: string }
+    expect(json.error).toContain('メニューの「設定」で「発車リマインダー」を一度オフにして、もう一度オンに')
     expect(db.batch).not.toHaveBeenCalled()
   })
 

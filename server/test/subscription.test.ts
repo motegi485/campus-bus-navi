@@ -151,7 +151,8 @@ describe('parseSubscribeRequest', () => {
 
   it('endpoint が許可外なら拒否する', () => {
     const result = parseSubscribeRequest({ endpoint: 'https://example.com/x', p256dh: 'k', auth: 'a' })
-    expect(result).toEqual({ ok: false, error: 'endpoint が不正です' })
+    // 端末の画面にそのまま出る文なので、内部の用語（endpoint）を出さない
+    expect(result).toEqual({ ok: false, error: 'お使いのブラウザの通知サービスには対応していません' })
   })
 
   it.each(['p256dh', 'auth'] as const)('%s は 1〜256 文字の文字列だけを受け入れる', key => {

@@ -70,7 +70,10 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     }
     if (!departuresExistOn({ ...source, route, departures })) {
       return json(
-        { error: '本日の時刻表に無い便が含まれています。アプリを再読み込みしてからもう一度お試しください', today },
+        {
+          error: '本日の時刻表に無い便が含まれています。ホーム右上の更新ボタンで時刻データを取り直してから、もう一度お試しください',
+          today,
+        },
         400
       )
     }
@@ -80,8 +83,15 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     const subId = await subscriptionId(endpoint)
 
     const known = await env.DB.prepare('SELECT 1 FROM subscriptions WHERE id = ?').bind(subId).first()
+    // ここに来るのは、端末には購読が残っていて設定が「オン」に見えている人だけ（push サービスが失効を返し、
+    // サーバの行だけ消えた場合など）。「オンにして」では何もできないので、購読を作り直す操作を案内する
     if (!known) {
-      return json({ error: '通知が有効になっていません。設定画面で通知をオンにしてください' }, 409)
+      return json(
+        {
+          error: 'この端末の通知の登録が見つかりません。メニューの「設定」で「発車リマインダー」を一度オフにして、もう一度オンにしてください',
+        },
+        409
+      )
     }
 
     // 同じ日・同じルートのうち、今回の選択から外れた便だけを消す。

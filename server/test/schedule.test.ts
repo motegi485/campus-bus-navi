@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import type { Timetable } from '../../src/types/timetable'
+import type { CalendarRules, Timetable } from '../../src/types/timetable'
 import {
   departuresExistOn,
   notifyAtEpochMs,
@@ -97,9 +97,18 @@ describe('resolveTimetableId', () => {
     expect(resolveTimetableId(rules, '2026-10-09', 5)).toBe('timetable_weekday')
   })
 
-  it('どちらも無ければ授業日ダイヤに落とす', () => {
-    expect(resolveTimetableId(rules, '2026-10-14', 3)).toBe('timetable_weekday')
+  it('どちらも無ければ、授業日ダイヤを推測せずに投げる', () => {
+    expect(() => resolveTimetableId(rules, '2026-10-14', 3)).toThrow('2026-10-14 の時刻表を決められません')
+    expect(() => resolveTimetableId({ overrides: {} } as unknown as CalendarRules, '2026-10-14', 3)).toThrow()
   })
+
+  it.each(['../news', '../x', 'timetable-weekday', 'timetable_A', 'timetable_', 1])(
+    'ID の形が不正（%s）なら投げる',
+    id => {
+      const broken = { ...rules, overrides: { '2026-10-16': id } } as unknown as CalendarRules
+      expect(() => resolveTimetableId(broken, '2026-10-16', 5)).toThrow('2026-10-16 の時刻表を決められません')
+    }
+  )
 })
 
 describe('selectDue', () => {
