@@ -37,9 +37,10 @@ export function NextBusCard({ remaining, next, reminded = false }: Props) {
   const gaugeDeg = Math.round(fraction * 360)
 
   // 毎分の 1 目盛ぶんの減少だけを CSS transition で滑らかに動かす。
-  // 便の切替（0→満タン）、バックグラウンド復帰で数分飛ぶ、ルート切替は即時に描く
+  // 便の切替（0→満タン）と、バックグラウンド復帰で数分飛ぶときは即時に描く
   // （巻き戻しや高速回転に見せないため）。前回の描画を ref に持ち、同じ便で
   // 1.5 目盛以内の減少のときだけアニメ対象とする。
+  // ルートの切替は、App が key={route} で作り直すので前回の描画が無く、即時になる。
   const prevGauge = useRef<{ departure: string; deg: number } | null>(null)
   const prev = prevGauge.current
   const stepDeg = 360 / gaugeMax

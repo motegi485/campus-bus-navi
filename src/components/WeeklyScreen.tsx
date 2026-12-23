@@ -14,6 +14,7 @@ import { SpecialScheduleCard } from './SpecialScheduleCard'
 import { StatusIcon, RetryButton, Spinner } from './StatusParts'
 import { fs } from '../utils/fontScale'
 import { parseHHmmToMinutes } from '../utils/parseTime'
+import { SUBSCREEN_NAV_PADDING } from '../constants/layout'
 
 const DAYS_JA = ['日', '月', '火', '水', '木', '金', '土']
 
@@ -316,7 +317,7 @@ function DayDetailView({
     /* overflow:hidden の本パネル自体がスクロールコンテナ扱いになり親の touchAction が
        効かないため、ここにも touchAction を付けて NavBar 起点の貫通スクロールを防ぐ */
     <div style={{ position: 'absolute', inset: 0, background: 'var(--bg-page)', display: 'flex', flexDirection: 'column', overflow: 'hidden', zIndex: 10, transition: 'background 0.35s', touchAction: 'pinch-zoom' }}>
-      <div ref={backRef} style={{ background: 'var(--bg-card)', padding: '52px 18px 14px', borderBottom: '.5px solid var(--border2)', flexShrink: 0, transition: 'background 0.35s' }}>
+      <div ref={backRef} style={{ background: 'var(--bg-card)', padding: SUBSCREEN_NAV_PADDING, borderBottom: '.5px solid var(--border2)', flexShrink: 0, transition: 'background 0.35s' }}>
         <div className="pc-bounded" style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
           <BackButton label="戻る" onClick={onBack} />
         </div>
@@ -447,10 +448,10 @@ export function WeeklyScreen({
       touchAction: 'pinch-zoom',
     }}>
       {/* ナビバー */}
-      <div ref={navRef} style={{ background: 'var(--bg-card)', padding: '52px 18px 14px', borderBottom: '.5px solid var(--border2)', flexShrink: 0, transition: 'background 0.35s' }}>
+      <div ref={navRef} style={{ background: 'var(--bg-card)', padding: SUBSCREEN_NAV_PADDING, borderBottom: '.5px solid var(--border2)', flexShrink: 0, transition: 'background 0.35s' }}>
         <div className="pc-bounded" style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
           <BackButton label="戻る" onClick={onClose} />
-          <span style={{ fontSize: fs(17), fontWeight: 700, color: 'var(--text-primary)', letterSpacing: '-.3px' }}>週間ダイヤ</span>
+          <h1 style={{ fontSize: fs(17), fontWeight: 700, color: 'var(--text-primary)', letterSpacing: '-.3px' }}>週間ダイヤ</h1>
         </div>
       </div>
 

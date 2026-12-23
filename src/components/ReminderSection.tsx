@@ -38,7 +38,8 @@ const STATUS_TEXT: Record<PushStatus, { label: string; detail: string; tone: 'ok
   },
   denied: {
     label: '通知が拒否されています',
-    detail: 'ブラウザの設定でこのサイトの通知を許可すると、受け取れるようになります。',
+    detail:
+      'iPhone・iPad は「設定」アプリの「通知」で、そのほかの端末はブラウザの設定で、このアプリの通知を許可すると、オンにできるようになります。',
     tone: 'ng',
   },
   idle: {
@@ -105,7 +106,10 @@ export function ReminderSection({ status, busy, error, onEnable, onDisable }: Pr
           isOn ? onDisable() : onEnable()
         }}
         {...pressHandlers}
-        disabled={!canToggle || busy}
+        // 処理中は disabled にしない。押したボタン自身を無効にするとフォーカスが外れるため、
+        // 押し直しは onClick の判定で止める
+        disabled={!canToggle}
+        aria-disabled={busy || undefined}
         aria-pressed={isOn}
         style={{
           display: 'flex', alignItems: 'flex-start', gap: 14, padding: '14px 16px',
@@ -129,8 +133,11 @@ export function ReminderSection({ status, busy, error, onEnable, onDisable }: Pr
         {canToggle && <Switch on={isOn} disabled={busy} />}
       </button>
 
+      {/* 処理の結果を読み上げで伝える。ボタンの中の文は変わっても読まれないので、外に置く */}
+      <p role="status" className="sr-only">{busy ? '処理中...' : info.label}</p>
+
       {error && (
-        <p role="alert" style={{ fontSize: fs(12), color: 'var(--status-danger-fg)', lineHeight: 1.6, margin: 0, padding: '0 16px 14px' }}>
+        <p role="alert" className="selectable" style={{ fontSize: fs(12), color: 'var(--status-danger-fg)', lineHeight: 1.6, margin: 0, padding: '0 16px 14px' }}>
           {error}
         </p>
       )}

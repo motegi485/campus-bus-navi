@@ -66,7 +66,7 @@ export function DayBadge({ type }: Props) {
         backgroundColor: `rgb(${rgb})`,
       }}
     >
-      <span style={{ fontSize: fs(6) }}>●</span>
+      <span aria-hidden="true" style={{ fontSize: fs(6) }}>●</span>
       {label}
     </span>
   )

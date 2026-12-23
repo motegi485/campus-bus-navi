@@ -16,7 +16,7 @@ import { usePressable } from './hooks/usePressable'
 import { tapFeedback } from './utils/haptics'
 import { fs } from './utils/fontScale'
 import { findNextBus, findUpcomingBuses, findFirstBus, countRemainingBuses } from './utils/findNextBus'
-import { deriveDataStatus, hidesTimes, showsBand } from './utils/deriveDataStatus'
+import { DATA_STATUS_HEADLINE, deriveDataStatus, hidesTimes, showsBand } from './utils/deriveDataStatus'
 import { StatusCard } from './components/StatusCard'
 import { StatusBand } from './components/StatusBand'
 import { Spinner } from './components/StatusParts'
@@ -102,6 +102,14 @@ export default function App() {
 
   // 3タブ（バス/マップ/メニュー）の現在表示
   const [activeTab, setActiveTab] = useState<AppTab>('bus')
+  // タブを選んだら文書の先頭へ戻す。3 つのタブは同じ文書スクロールを共有しているので、
+  // 戻さないと前のタブのスクロール量が次のタブへ持ち越され、見出しが画面の上へ隠れた
+  // 状態で開く（実機 2026-12-23: マップを下げてからメニューへ移ると、メニューが
+  // 最下部まで下がった位置で開いた）。表示中のタブをもう一度押したときも先頭へ戻る。
+  const changeTab = useCallback((tab: AppTab) => {
+    setActiveTab(tab)
+    window.scrollTo(0, 0)
+  }, [])
   // 画面表示状態
   // 開いた対象日も保持する。日付変更直後の描画から旧日のシートを閉じるため、
   // effect で閉じるだけにはしない（先読みを昇格できた日も開きっぱなしにしない）。
@@ -167,6 +175,8 @@ export default function App() {
   // needRefresh が立った時の分岐:
   //   コールドスタート相当 → 自動適用
   //   セッション中         → UpdateBanner 表示
+  // 起動した時点で待っていた SW は、ふつう React のマウント前に main.tsx が適用する。残っていても
+  // workbox-window が登録時に見つけて needRefresh が立つので、ここで自分から探しには行かない。
   useEffect(() => {
     if (!needRefresh) return
     const elapsed = Date.now() - launchTimeRef.current
@@ -176,31 +186,6 @@ export default function App() {
       setShowUpdateBanner(true)
     }
   }, [needRefresh, updateServiceWorker])
-
-  // 起動時フォールバック: useRegisterSW の通知に依存せず、既に waiting 状態の
-  // SW を直接検出して skipWaiting する。iOS PWA の standalone モードで
-  // needRefresh が発火しないケースを救済する目的。
-  useEffect(() => {
-    if (!('serviceWorker' in navigator)) return
-    let reloaded = false
-    const onControllerChange = () => {
-      if (reloaded) return
-      const elapsed = Date.now() - launchTimeRef.current
-      if (elapsed < COLD_START_GRACE_MS) {
-        reloaded = true
-        window.location.reload()
-      }
-    }
-    navigator.serviceWorker.addEventListener('controllerchange', onControllerChange)
-    navigator.serviceWorker.getRegistration().then((reg) => {
-      if (reg?.waiting) {
-        reg.waiting.postMessage({ type: 'SKIP_WAITING' })
-      }
-    }).catch(() => { /* noop */ })
-    return () => {
-      navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange)
-    }
-  }, [])
 
   // アプリがフォアグラウンド復帰したタイミングで SW 更新チェックを走らせる
   // （addEventListener はマウント中のみ。アンマウント時に確実に外す）
@@ -221,6 +206,8 @@ export default function App() {
   const currentRoute = timetable?.routes[route]
   const schedule = currentRoute?.schedule ?? []
   const nowMinutes = now.hour() * 60 + now.minute()
+  // 件数と印は、当日の時刻表に実在する予約だけを数える（消えた便には Cron も送らない。server/src/schedule.ts の selectDue）
+  const marked = new Set(schedule.map(e => e.departure).filter(d => reminders.marked.has(d)))
   const nextBus = schedule.length > 0 ? findNextBus(schedule, now) : null
   const remainingCount = countRemainingBuses(schedule, now)
   const upcoming = nextBus ? findUpcomingBuses(schedule, nextBus.index, 3) : []
@@ -253,8 +240,8 @@ export default function App() {
     : reminders.loadState === 'error'
     // 読めていない状態を「未設定」と言い換えない（useDepartureReminders と同じ方針）
     ? '設定を読み込めませんでした'
-    : reminders.marked.size > 0
-    ? `本日 ${reminders.marked.size} 件設定中 ・ ${reminders.lead}分前`
+    : marked.size > 0
+    ? `本日 ${marked.size} 件設定中 ・ ${reminders.lead}分前`
     : '未設定'
 
   // データの状態を 1 つに畳む。上から順に判定し、最初に該当したものだけを描く。
@@ -370,9 +357,7 @@ export default function App() {
   // オーバースクロール表現は OS ネイティブに委譲する（useNativeBounce）:
   // iOS はルートのネイティブバウンスを解放（html.bounce-native）し、上端露出は
   // .header-cushion が塗る。Android はネイティブのストレッチ（html.bounce-stretch）。
-  const headerRef = useRef<HTMLElement>(null)
-  const cushionRef = useRef<HTMLDivElement>(null)
-  useNativeBounce(headerRef, cushionRef)
+  useNativeBounce()
 
   // 読み込み中のスピナーと、時刻を出せない状態のカード。バスタブと、座標が届く前の
   // マップタブの両方で同じものを出す（マップタブを空白のままにしない）
@@ -430,6 +415,13 @@ export default function App() {
             {/* Toast */}
             <Toast message={toast.message} visible={toast.visible} />
 
+            {/* データの状態の変化（オフライン、日付跨ぎなど）を読み上げで伝える。変化を拾えるよう
+                常に置いて中身だけを変え、オーバーレイ中に inert になる背面レイヤーの外に置く。
+                帯やカードに role を付けないのは、毎分変わる取得時刻まで読ませないため */}
+            <p role="status" className="sr-only">
+              {dataStatus === 'ok' ? '' : DATA_STATUS_HEADLINE[dataStatus]}
+            </p>
+
             {/* 全時刻表シート（ホームの「全時刻表 ›」から開く） */}
             <FullTimetableSheet
               open={fullTimetableOpen}
@@ -443,12 +435,11 @@ export default function App() {
               currentDeparture={nextBus?.entry.departure}
               nowMinutes={nowMinutes}
               remaining={remainingCount}
-              marked={reminders.marked}
+              marked={marked}
               reminderReady={reminderReady}
               reminderLoadState={reminders.loadState}
               onReloadReminders={reminders.reload}
               lead={reminders.lead}
-              onChangeLead={reminders.changeLead}
               onSave={reminders.save}
               saving={reminders.saving}
               reminderError={reminders.error}
@@ -504,7 +495,7 @@ export default function App() {
 
               {/* PC専用サイドバー（1024px未満は index.css の .pc-sidebar が display:none）。
                   BottomTabBar と同じ activeTab を読み書きするだけの新規ナビ。 */}
-              <Sidebar active={activeTab} onChange={setActiveTab} hasUnread={hasUnread} />
+              <Sidebar active={activeTab} onChange={changeTab} hasUnread={hasUnread} />
 
               <div className="app-content-col">
 
@@ -513,7 +504,6 @@ export default function App() {
                   padding:22px 20px 0 のブロック内にまとめて持つ（横の余白を揃えるため）。 */}
               {activeTab === 'bus' && (
                 <header
-                  ref={headerRef}
                   className="header-plain"
                   style={{ padding: 'calc(env(safe-area-inset-top, 0px) + 22px) 20px 0' }}
                 >
@@ -621,9 +611,11 @@ export default function App() {
                       ) : (
                         nextBus && (
                           <NextBusCard
+                            // ルートごとに作り直す。両ルートの次発が同じ時刻でも、ゲージを前のルートの角度から動かさない
+                            key={route}
                             next={nextBus}
                             remaining={remainingCount}
-                            reminded={reminders.marked.has(nextBus.entry.departure)}
+                            reminded={marked.has(nextBus.entry.departure)}
                           />
                         )
                       )}
@@ -637,7 +629,9 @@ export default function App() {
                             type="button"
                             onClick={() => { tapFeedback(8); setFullTimetableDate(now.format('YYYY-MM-DD')) }}
                             className="text-[calc(13px*var(--font-scale))] font-semibold"
-                            style={{ color: 'var(--text-muted)', background: 'none', border: 'none', cursor: 'pointer', font: 'inherit' }}
+                            // padding と同じ量の負の margin で、文字の位置を変えずに押せる範囲だけを広げる。
+                            // 下が狭いのは、すぐ下の一覧（position: relative）が手前に来て、広げても効かないため
+                            style={{ color: 'var(--text-muted)', background: 'none', border: 'none', cursor: 'pointer', font: 'inherit', padding: '10px 12px 2px', margin: '-10px -12px -2px' }}
                           >
                             全時刻表 <CaretRight size={18} weight="bold" aria-hidden="true" style={{ display: 'inline-block', verticalAlign: 'middle', flexShrink: 0 }} />
                           </button>
@@ -645,7 +639,7 @@ export default function App() {
                         <UpcomingList
                           buses={[nextBus.entry, ...upcoming]}
                           nowMinutes={nowMinutes}
-                          marked={reminders.marked}
+                          marked={marked}
                         />
 
                         {/* 発車前の通知の入口。購読済みなら本日の予約状況を1行で見せて
@@ -727,7 +721,7 @@ export default function App() {
               {/* ボトムタブバー（index.css の .bottom-tab-bar で position:fixed。
                   各タブ本文側が --tabbar-h ぶんの下パディングを確保する。
                   1024px以上は Sidebar に置き換わり非表示になる） */}
-              <BottomTabBar active={activeTab} onChange={setActiveTab} hasUnread={hasUnread} />
+              <BottomTabBar active={activeTab} onChange={changeTab} hasUnread={hasUnread} />
 
             </div>{/* 背面レイヤー */}
 
@@ -737,7 +731,8 @@ export default function App() {
             <MobilePwaGuide open={pwaGuideOpen} onClose={() => setPwaGuideOpen(false)} />
 
             {/* PWA更新通知バナー（registerType: 'prompt'）。
-                コールドスタート時は自動適用されるため、セッション中の更新検知時のみ表示する。 */}
+                コールドスタート時は自動適用されるため、セッション中の更新検知時のみ表示する。
+                モーダルより上に見えて操作できるので、意図して inert になる背面レイヤーの外に置く。 */}
             {showUpdateBanner && (
               <UpdateBanner
                 onUpdate={() => updateServiceWorker(true)}
@@ -749,7 +744,7 @@ export default function App() {
           {/* ホーム上端バウンスで露出する単色（--bg-page）のクッション（iOS ネイティブバウンス専用、
               スタイルは index.css の .header-cushion）。ヘッダーは白基調に統一したため、
               route による色分岐は持たない。 */}
-          <div ref={cushionRef} aria-hidden="true" className="header-cushion" />
+          <div aria-hidden="true" className="header-cushion" />
         </div>{/* phone outer */}
       </div>{/* app wrapper */}
     </>

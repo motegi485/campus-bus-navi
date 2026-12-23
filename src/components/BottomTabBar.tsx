@@ -59,7 +59,8 @@ export function BottomTabBar({ active, onChange, hasUnread }: Props) {
                   <ListBullets size={25} weight="bold" aria-hidden="true" />
                   {hasUnread && (
                     <span
-                      aria-hidden="true"
+                      role="img"
+                      aria-label="未読のお知らせあり"
                       style={{
                         position: 'absolute', top: -1, right: -2,
                         width: 8, height: 8, borderRadius: '50%',

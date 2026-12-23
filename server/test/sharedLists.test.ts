@@ -1,5 +1,5 @@
 /**
- * リード時間とルートの一覧が、別々に書かれた場所どうしで一致すること（2026-12-13 の監査 F142）。
+ * リード時間とルートの一覧、便数の上限が、別々に書かれた場所どうしで一致すること（2026-12-13 の監査 F142）。
  *
  * 一覧は 1 か所に寄せていない。UI（React を import する）と push-sw.js（ビルドを通らない素の JS）は
  * server から import できないので、pushSw.test.ts と同じくソースの文字列を読んで値を取り出す。
@@ -11,11 +11,13 @@
  *   ルート:     server/src/subscription.ts の VALID_ROUTES（基準）
  *             src/types/timetable.d.ts の RouteKey 型、src/hooks/useSettings.ts の VALID_ROUTES
  *             public/push-sw.js の予約の検査と、表示済みの印（tag）の検査
+ *   便数の上限: server/src/subscription.ts の MAX_DEPARTURES_PER_ROUTE（基準）
+ *             src/hooks/useDepartureReminders.ts の MAX_DEPARTURES_PER_ROUTE
  */
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { VALID_LEAD_MINUTES } from '../src/schedule.js'
-import { VALID_ROUTES } from '../src/subscription.js'
+import { MAX_DEPARTURES_PER_ROUTE, VALID_ROUTES } from '../src/subscription.js'
 
 const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8')
 
@@ -47,6 +49,13 @@ describe('リード時間の一覧', () => {
     ['push-sw.js の VALID_LEAD_MINUTES', () => capture(sw, /var VALID_LEAD_MINUTES = \[([^\]]*)\]/, 'VALID_LEAD_MINUTES')],
   ])('%s が schedule.ts の VALID_LEAD_MINUTES と同じ', (_label, extract) => {
     expect(sorted(numbers(extract()))).toEqual(expected)
+  })
+})
+
+describe('便数の上限', () => {
+  it('useDepartureReminders.ts の MAX_DEPARTURES_PER_ROUTE が subscription.ts と同じ', () => {
+    const value = capture(read('src/hooks/useDepartureReminders.ts'), /export const MAX_DEPARTURES_PER_ROUTE = (\d+)\n/, 'MAX_DEPARTURES_PER_ROUTE')
+    expect(Number(value)).toBe(MAX_DEPARTURES_PER_ROUTE)
   })
 })
 

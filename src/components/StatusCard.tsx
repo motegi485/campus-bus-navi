@@ -1,5 +1,5 @@
 import type dayjs from 'dayjs'
-import type { HiddenTimesStatus } from '../utils/deriveDataStatus'
+import { DATA_STATUS_HEADLINE, type HiddenTimesStatus } from '../utils/deriveDataStatus'
 import { formatFetchedAt } from '../utils/formatFetchedAt'
 import { SCHOOL_BUS_INFO_URL, FEEDBACK_URL } from '../constants/links'
 import { StatusIcon, RetryButton } from './StatusParts'
@@ -53,7 +53,7 @@ export function StatusCard({
         </div>
 
         <p className="text-[calc(14px*var(--font-scale))] font-bold leading-normal" style={{ color: 'var(--text-primary)' }}>
-          {status === 'no-data' ? '時刻表を取得できませんでした' : '日付が変わりました'}
+          {DATA_STATUS_HEADLINE[status]}
         </p>
 
         {/* 赤地では --text-secondary がライトで 4.29:1 と AA をわずかに割るため、
@@ -129,7 +129,7 @@ export function StatusCard({
 
             {/* 報告時の手掛かり。読ませる文ではないので最小サイズで置く */}
             {errorMessage && (
-              <p className="text-[calc(10.5px*var(--font-scale))] leading-snug break-all" style={{ color: 'var(--text-muted)' }}>
+              <p className="selectable text-[calc(10.5px*var(--font-scale))] leading-snug break-all" style={{ color: 'var(--text-muted)' }}>
                 {errorMessage}
               </p>
             )}

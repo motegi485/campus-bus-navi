@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { setInert, useOverlayA11y } from '../hooks/useOverlayA11y'
 import { usePressable } from '../hooks/usePressable'
 import { fs } from '../utils/fontScale'
+import { SUBSCREEN_NAV_PADDING } from '../constants/layout'
 import type { AppSettings, DefaultRoute, Theme, FontSize } from '../types/timetable'
 import { ReminderSection } from './ReminderSection'
 import type { PushStatus } from '../hooks/usePushSubscription'
@@ -50,10 +51,10 @@ function NavBar({ title, onBack, backLabel = '戻る', covered = false }: { titl
   useEffect(() => { setInert(ref.current, covered) }, [covered])
 
   return (
-    <div ref={ref} style={{ background: 'var(--bg-card)', padding: '52px 18px 14px', borderBottom: '.5px solid var(--border2)', flexShrink: 0, transition: 'background 0.35s' }}>
+    <div ref={ref} style={{ background: 'var(--bg-card)', padding: SUBSCREEN_NAV_PADDING, borderBottom: '.5px solid var(--border2)', flexShrink: 0, transition: 'background 0.35s' }}>
       <div className="pc-bounded" style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
         <BackButton label={backLabel} onClick={onBack} />
-        <span style={{ fontSize: fs(17), fontWeight: 700, color: 'var(--text-primary)', letterSpacing: '-.3px' }}>{title}</span>
+        <h1 style={{ fontSize: fs(17), fontWeight: 700, color: 'var(--text-primary)', letterSpacing: '-.3px' }}>{title}</h1>
       </div>
     </div>
   )
@@ -250,7 +251,7 @@ export function SettingsScreen({
           <NavBar title={SELECTS[selKey].title} onBack={closeSelect} backLabel="設定" />
           <div style={{ flex: 1, overflowY: 'auto', overscrollBehavior: 'contain' }}>
             <div className="pc-bounded" style={{ minHeight: 'calc(100% + 1px)', padding: '20px 16px' }}>
-            <div style={{ background: 'var(--bg-card)', borderRadius: 18, overflow: 'hidden', boxShadow: 'inset 0 0 0 1px var(--row-card-border)', transition: 'background 0.35s' }}>
+            <div className="clip-focus" style={{ background: 'var(--bg-card)', borderRadius: 18, overflow: 'hidden', boxShadow: 'inset 0 0 0 1px var(--row-card-border)', transition: 'background 0.35s' }}>
               {SELECTS[selKey].options.map((opt, i) => {
                 const isSelected = opt === SELECTS[selKey].current
                 return (
@@ -290,7 +291,7 @@ function Section({ label, children }: { label: string; children: React.ReactNode
       {/* 地（--bg-page）が白になったので、白いカードは輪郭が無いと面として立たない。
           border ではなく inset の影で描くのは、行の内側余白・高さを 1px も
           変えないため（.section-card::after と同じ考え方）。 */}
-      <div style={{ background: 'var(--bg-card)', borderRadius: 18, overflow: 'hidden', boxShadow: 'inset 0 0 0 1px var(--row-card-border)', transition: 'background 0.35s' }}>{children}</div>
+      <div className="clip-focus" style={{ background: 'var(--bg-card)', borderRadius: 18, overflow: 'hidden', boxShadow: 'inset 0 0 0 1px var(--row-card-border)', transition: 'background 0.35s' }}>{children}</div>
     </div>
   )
 }

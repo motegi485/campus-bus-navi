@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef } from 'react'
 import { fs } from '../utils/fontScale'
+import { TOAST_TOP } from '../constants/layout'
 
 interface ToastState {
   message: string
@@ -37,7 +38,7 @@ export function Toast({ message, visible }: ToastProps) {
       aria-atomic="true"
       style={{
         position: 'absolute',
-        top: '60px',
+        top: TOAST_TOP,
         left: '50%',
         transform: `translateX(-50%) translateY(${visible ? '0' : '-8px'})`,
         background: 'rgba(15,23,42,0.88)',

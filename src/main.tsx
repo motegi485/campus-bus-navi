@@ -183,8 +183,11 @@ async function main() {
   // キャッシュに残り続けることがある。React mount 前に待機 SW を検出して即座に適用し、
   // 旧 CSS が画面に表示される前に新 SW へ切り替える。
   if ('serviceWorker' in navigator) {
-    // 待機 SW を検出してもリロードは 1 セッション 1 回までに制限する。
-    // activate に失敗する端末で「起動 → 2秒待ち → リロード」が無限に続くのを防ぐガード。
+    // 待機 SW のためのリロードは、続けて 2 回は行わない。activate に失敗する端末で
+    // 「起動 → 2秒待ち → リロード」が無限に続くのを防ぐガード。通常の起動に入ったら
+    // 解除するので、次の読み込みではまた 1 回だけ試す（解除しないと、長く残る iOS の
+    // セッションで次の更新をここで適用できなくなる）。
+    // マウント後に見つかった待機 SW は App.tsx（useRegisterSW の needRefresh）が扱う。
     const SW_RELOAD_FLAG = 'swWaitingReloadAttempted'
     try {
       const reg = await Promise.race([

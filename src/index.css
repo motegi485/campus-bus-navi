@@ -474,6 +474,13 @@ input, textarea {
   user-select: auto;
 }
 
+/* 控えたり報告に貼ったりする文（お知らせ詳細の題と本文、エラー文）だけは選んでコピーできる。
+   上の * が子孫の p や b にもそれぞれ当たるので、こちらも子孫まで書く。 */
+.selectable, .selectable * {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 /* ブラウザ標準のフォーカスリング（青い囲い）を無効化。
    オーバーレイを開くと useOverlayA11y が内部の最初の操作要素へフォーカスを
    移すため、タップで開いただけで各画面の「戻る」などに青い枠が出て、
@@ -500,6 +507,13 @@ input, textarea {
   outline-offset: 2px;
   /* 外側の白（ダークでは濃色）リング。outline と違い box-shadow は角丸に沿う */
   box-shadow: 0 0 0 4px var(--focus-ring-alt);
+}
+
+/* overflow: hidden のカードに幅いっぱいの行ボタンを並べる場所（設定・ヘルプ）では、
+   外側に描いたリングが切れて見えなくなるので、同じ二重リングを行の内側に描く。 */
+.clip-focus :focus-visible {
+  outline-offset: -2px;
+  box-shadow: inset 0 0 0 4px var(--focus-ring-alt);
 }
 
 html {
@@ -888,9 +902,6 @@ html.bounce-native .header-cushion {
 .tab-icon-slot.is-active {
   background: var(--tab-active-pill-bg);
 }
-@media (prefers-reduced-motion: reduce) {
-  .tab-icon-slot { transition: none; }
-}
 
 /* ============================================================
    全時刻表シート（下からのフルスクリーンシート）
@@ -920,9 +931,6 @@ html.bounce-native .header-cushion {
 }
 .sheet-panel.sheet-panel-closed {
   transform: translateY(100%);
-}
-@media (prefers-reduced-motion: reduce) {
-  .sheet-panel { transition: none; }
 }
 
 /* ⚠️ 1024px は src/constants/layout.ts の PC_BREAKPOINT_PX と合わせること。
@@ -988,10 +996,6 @@ html.bounce-native .header-cushion {
     0 1px 0 rgba(0, 0, 0, 0.55),
     0 3px 9px rgba(0, 0, 0, 0.50);
 }
-/* ばねの動きだけ止める。面と影の切替（テーマ変更）は残す */
-@media (prefers-reduced-motion: reduce) {
-  .route-switch-knob { transition: background .35s, box-shadow .35s; }
-}
 
 /* ============================================================
    ルート切替トグルの初回ナッジ
@@ -1013,14 +1017,10 @@ html.bounce-native .header-cushion {
 /* ============================================================
    ルート切替トグルのノブ（大規模改修前の動きを復元）
    位置・色・影はすべて RouteToggle が inline で持ち、ここでは
-   トランジションだけを定義する。.route-switch-knob と同じ考え方で、
-   reduced-motion 時はスプリングの移動だけ止め、色・影の切替は残す。
+   トランジションだけを定義する。
    ============================================================ */
 .route-toggle-knob {
   transition: transform .34s cubic-bezier(.34, 1.4, .64, 1), background .2s, box-shadow .2s, border-color .2s;
-}
-@media (prefers-reduced-motion: reduce) {
-  .route-toggle-knob { transition: background .2s, box-shadow .2s, border-color .2s; }
 }
 
 /* ============================================================
@@ -1079,6 +1079,15 @@ html.bounce-native .header-cushion {
 .next-gauge-jump {
   transition: none;
 }
+
+/* ============================================================
+   「動きを減らす」設定（prefers-reduced-motion）
+   transition はここの 1 か所で全部止める。クラスごとに止めると、あとから書いた
+   @media (min-width) の指定やインラインの style の transition に負けるため !important にする。
+   色や影の切替も瞬時になる。
+   animation は各クラスの近くで個別に止める。取得中を示す Spinner だけは、止めると
+   固まって見えるので回したままにする。
+   ============================================================ */
 @media (prefers-reduced-motion: reduce) {
-  .next-gauge { transition: none; }
+  *, *::before, *::after { transition-duration: 0s !important; }
 }

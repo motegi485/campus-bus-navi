@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react'
 import { useOverlayA11y } from '../hooks/useOverlayA11y'
 import { usePressable } from '../hooks/usePressable'
 import { FEEDBACK_URL } from '../constants/links'
+import { SUBSCREEN_NAV_PADDING } from '../constants/layout'
 import { fs } from '../utils/fontScale'
 
 interface Props {
@@ -111,13 +112,13 @@ export function HelpScreen({ open, onClose }: Props) {
        背後 body への貫通スクロールを防ぐ（詳細は NewsScreen.tsx のコメント参照） */
     <div ref={rootRef} role="dialog" aria-modal="true" aria-label="ヘルプ" aria-hidden={!open} style={{ position: 'fixed', inset: 0, background: 'var(--bg-page)', transform: open ? 'translateX(0)' : 'translateX(100%)', transition: 'transform 0.32s cubic-bezier(.4,0,.2,1), background 0.35s', zIndex: 50, display: 'flex', flexDirection: 'column', touchAction: 'pinch-zoom' }}>
       {/* ナビバー */}
-      <div style={{ background: 'var(--bg-card)', padding: '52px 18px 14px', borderBottom: '.5px solid var(--border2)', flexShrink: 0, transition: 'background 0.35s' }}>
+      <div style={{ background: 'var(--bg-card)', padding: SUBSCREEN_NAV_PADDING, borderBottom: '.5px solid var(--border2)', flexShrink: 0, transition: 'background 0.35s' }}>
         <div className="pc-bounded" style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
           <button onClick={onClose} style={{ display: 'flex', alignItems: 'center', gap: 4, background: 'none', border: 'none', color: 'var(--ui-accent-fg)', fontSize: fs(15), fontWeight: 600, cursor: 'pointer', padding: '4px 0' }}>
             <CaretLeft size={18} weight="bold" color="var(--ui-accent-fg)" aria-hidden="true" />
             戻る
           </button>
-          <span style={{ fontSize: fs(17), fontWeight: 700, color: 'var(--text-primary)', letterSpacing: '-.3px' }}>ヘルプ</span>
+          <h1 style={{ fontSize: fs(17), fontWeight: 700, color: 'var(--text-primary)', letterSpacing: '-.3px' }}>ヘルプ</h1>
         </div>
       </div>
 
@@ -135,7 +136,7 @@ export function HelpScreen({ open, onClose }: Props) {
         <div>
           <div style={{ fontSize: fs(11), fontWeight: 700, color: 'var(--text-muted)', letterSpacing: '1.1px', textTransform: 'uppercase', padding: '0 4px 8px' }}>よくある質問</div>
           {/* 白地に白いカードなので、輪郭は inset の影のヘアラインで作る（行高は不変） */}
-          <div style={{ background: 'var(--bg-card)', borderRadius: 18, overflow: 'hidden', boxShadow: 'inset 0 0 0 1px var(--row-card-border)', transition: 'background 0.35s' }}>
+          <div className="clip-focus" style={{ background: 'var(--bg-card)', borderRadius: 18, overflow: 'hidden', boxShadow: 'inset 0 0 0 1px var(--row-card-border)', transition: 'background 0.35s' }}>
             {FAQ.map((faq, i) => (
               <FaqRow
                 key={faq.q}

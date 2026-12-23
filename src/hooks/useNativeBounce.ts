@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from 'react'
+import { useEffect } from 'react'
 import { isIOS } from '../utils/platform'
 
 /*
@@ -35,12 +35,8 @@ const COARSE_MQ = '(pointer: coarse)'
 /**
  * ネイティブのオーバースクロール表現を有効化する（html へのモードクラス付与）。
  */
-export function useNativeBounce(headerRef: RefObject<HTMLElement>, cushionRef: RefObject<HTMLElement>): void {
+export function useNativeBounce(): void {
   useEffect(() => {
-    const header = headerRef.current
-    const cushion = cushionRef.current
-    if (!header || !cushion) return
-
     if (isIOS()) {
       document.documentElement.classList.add('bounce-native')
       return () => {
@@ -60,5 +56,5 @@ export function useNativeBounce(headerRef: RefObject<HTMLElement>, cushionRef: R
       coarse.removeEventListener('change', sync)
       document.documentElement.classList.remove('bounce-stretch')
     }
-  }, [headerRef, cushionRef])
+  }, [])
 }

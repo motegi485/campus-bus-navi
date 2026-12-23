@@ -133,7 +133,7 @@ function MenuRow({ icon, tone, title, sub, chevron, external, onClick, titleColo
           {icon}
         </div>
         {showDot && (
-          <span aria-hidden="true" style={{ position: 'absolute', top: -3, right: -3, width: 11, height: 11, pointerEvents: 'none' }}>
+          <span role="img" aria-label="未読のお知らせあり" style={{ position: 'absolute', top: -3, right: -3, width: 11, height: 11, pointerEvents: 'none' }}>
             <span className="unread-pulse-ring" style={{ position: 'absolute', inset: 0, borderRadius: '50%', background: 'var(--menu-unread-fg)', opacity: 0.55 }} />
             <span style={{ position: 'absolute', inset: 0, borderRadius: '50%', background: 'var(--menu-unread-fg)', boxShadow: '0 0 0 2px var(--menu-group-bg)' }} />
           </span>

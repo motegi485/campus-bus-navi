@@ -45,6 +45,9 @@ export function useOverlayA11y(open: boolean, options: Options = {}) {
   const { onEscape } = options
   const rootRef = useRef<HTMLDivElement>(null)
   const restoreRef = useRef<HTMLElement | null>(null)
+  // 初期値を open にするので、マウント時から開いているもの（PWA 導入案内）ではフォーカスを
+  // 移さない。背面は inert なので、次の Tab は案内の中に入る。ここで移すと、開いた瞬間に
+  // 押した覚えのないボタンへフォーカスリングが出る。
   const wasOpenRef = useRef(open)
 
   // 開いた瞬間のフォーカス位置を控える。他コンポーネントの inert 適用（useEffect）が

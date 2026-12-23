@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RouteKey } from '../types/timetable'
-import { clearPushMirror, writePushMirror, type MirroredReminder } from '../utils/pushMirror'
+import { apiError, userMessage } from '../utils/apiError'
+import { writePushMirror, type MirroredReminder } from '../utils/pushMirror'
 
 /**
  * 当日の便ごとのリマインド指定。
@@ -22,6 +23,9 @@ import { clearPushMirror, writePushMirror, type MirroredReminder } from '../util
  * ペイロードなし push では「どの便の通知か」がサーバから届かない。
  * サーバの状態が変わるたびに `utils/pushMirror` へ全ルートぶんを写し、
  * `public/push-sw.js` がそれを読んで便を同定する。
+ * 写しを消すのは通知をオフにしたとき（usePushSubscription の disable）だけ。endpoint が
+ * null なのは起動直後で購読の確認が終わる前のこともあり、ここで消すと、そのあとの GET に
+ * 失敗したとき（オフラインなど）に、届いた通知が便名の無い文になる。
  */
 
 /** 「何分前」の好みだけを残す。指定した便は当日限りなので保存しない */
@@ -31,6 +35,9 @@ const LEAD_STORAGE_KEY = 'campusBusNaviReminderLead'
 export type ReminderLead = 5 | 10 | 15 | 20
 export const LEAD_OPTIONS: ReminderLead[] = [5, 10, 15, 20]
 const DEFAULT_LEAD: ReminderLead = 10
+
+/** 1 つの方向で選べる便の上限。server/src/subscription.ts の同名の定数との一致は server/test のテストで確かめる */
+export const MAX_DEPARTURES_PER_ROUTE = 12
 
 /** サーバの現在値を読めているか。'ok' 以外では総入れ替えの保存を許さない */
 export type ReminderLoadState = 'idle' | 'loading' | 'ok' | 'error'
@@ -50,11 +57,6 @@ function saveLead(value: ReminderLead): void {
   } catch {
     // 保存できなくてもその場の指定は成立する
   }
-}
-
-async function readError(response: Response): Promise<string> {
-  const detail = await response.json().catch(() => null)
-  return (detail as { error?: string } | null)?.error ?? `HTTP ${response.status}`
 }
 
 export function useDepartureReminders(params: {
@@ -103,8 +105,6 @@ export function useDepartureReminders(params: {
     if (!endpoint) {
       setLoadState('idle')
       allRef.current = []
-      // 通知がオフ（または未登録）なら端末に予約を残さない
-      void clearPushMirror()
     } else {
       setLoadState('loading')
       void (async () => {
@@ -118,7 +118,9 @@ export function useDepartureReminders(params: {
           if (!res.ok) throw new Error(String(res.status))
           const body = await res.json() as { reminders?: MirroredReminder[] }
           if (!isCurrent()) return
-          const all = body.reminders ?? []
+          // 一覧の無い応答を「予約 0 件」と読むと、総入れ替えの保存が既存の予約を消してしまう
+          if (!Array.isArray(body.reminders)) throw new Error('reminders がありません')
+          const all = body.reminders
           const list = all.filter(r => r.route === route)
           allRef.current = all
           readyRef.current = contextKey
@@ -151,29 +153,28 @@ export function useDepartureReminders(params: {
     setLoadSeq(n => n + 1)
   }, [])
 
-  const changeLead = useCallback((value: ReminderLead) => {
-    if (activeSaveRef.current !== null) return
-    setLead(value)
-    saveLead(value)
-  }, [])
-
   /**
-   * 選んだ便をサーバへ保存する。
+   * 選んだ便と「何分前」をサーバへ保存する。
    * その日・そのルートの指定を総入れ替えするので、空配列なら全解除になる。
+   * lead は保存に成功したときだけ変える（保存していない値をホームの要約に出さないため）。
    */
   const save = useCallback(
-    (departures: string[]): Promise<boolean> => {
+    (departures: string[], leadMinutes: ReminderLead): Promise<boolean> => {
       // state の再描画前に同じ操作が重なっても POST を二重送信しない。
       if (activeSaveRef.current !== null || contextRef.current !== contextKey) return Promise.resolve(false)
       if (!endpoint) {
-        setError('設定画面で通知をオンにしてください')
+        setError('メニューの「設定」で通知をオンにしてください')
         return Promise.resolve(false)
       }
       if (readyRef.current !== contextKey || loadState !== 'ok') {
         // 総入れ替えの前提（現在の集合が既知）が崩れている。ここで止めないと
         // サーバにある既存の予約を、利用者が気づかないまま消してしまう
-        setError('現在の設定を読み込めていないため保存できません。再読み込みしてください')
+        setError('現在の設定を読み込めていないため保存できません。設定を読み込み直してください')
         return Promise.resolve(false)
+      }
+      const confirmLead = () => {
+        setLead(leadMinutes)
+        saveLead(leadMinutes)
       }
       // 便の集合もリード時間もサーバの値（直近の GET か保存の結果）と同じなら送らない。
       // 変更系の要求は共有の日次上限を 1 件使うため
@@ -181,9 +182,10 @@ export function useDepartureReminders(params: {
       const requested = new Set(departures)
       if (
         requested.size === current.length &&
-        current.every(r => requested.has(r.departure) && r.leadMinutes === lead)
+        current.every(r => requested.has(r.departure) && r.leadMinutes === leadMinutes)
       ) {
         setError(null)
+        confirmLead()
         return Promise.resolve(true)
       }
       const generation = ++generationRef.current
@@ -196,20 +198,21 @@ export function useDepartureReminders(params: {
           const response = await fetch('/api/reminders', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ endpoint, dateKey, route, departures, leadMinutes: lead }),
+            body: JSON.stringify({ endpoint, dateKey, route, departures, leadMinutes }),
           })
-          if (!response.ok) throw new Error(await readError(response))
+          if (!response.ok) throw await apiError(response)
           if (!isCurrent()) return false
           setMarked(new Set(departures))
+          confirmLead()
           const next: MirroredReminder[] = [
             ...allRef.current.filter(r => r.route !== route),
-            ...departures.map(departure => ({ route, departure, leadMinutes: lead })),
+            ...departures.map(departure => ({ route, departure, leadMinutes })),
           ]
           allRef.current = next
           void writePushMirror(dateKey, next)
           return true
         } catch (e) {
-          if (isCurrent()) setError(e instanceof Error ? e.message : String(e))
+          if (isCurrent()) setError(userMessage(e, '通知を保存できませんでした。通信を確認して、もう一度お試しください'))
           return false
         } finally {
           if (activeSaveRef.current === generation) {
@@ -222,14 +225,14 @@ export function useDepartureReminders(params: {
       pendingSaveRef.current = pending
       return pending
     },
-    [endpoint, dateKey, route, contextKey, lead, loadState]
+    [endpoint, dateKey, route, contextKey, loadState]
   )
 
   // effect によるリセットを待つ描画でも、前の方向・日付の予約を見せない。
   const matches = loadedKey === contextKey
   return {
     marked: matches ? marked : new Set<string>(),
-    lead, changeLead, save, saving,
+    lead, save, saving,
     error: matches ? error : null,
     loadState: matches ? loadState : endpoint ? 'loading' as const : 'idle' as const,
     reload,

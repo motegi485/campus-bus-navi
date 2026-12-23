@@ -140,7 +140,7 @@ const componentMocks = {
   '../hooks/useSheetDragToClose': { useSheetDragToClose: () => {} },
   '../hooks/useIsDesktop': { useIsDesktop: () => true },
   '../hooks/usePressable': { usePressable: () => ({ pressed: false, pressHandlers: {} }) },
-  '../hooks/useDepartureReminders': { LEAD_OPTIONS: [5, 10, 15, 20] },
+  '../hooks/useDepartureReminders': { LEAD_OPTIONS: [5, 10, 15, 20], MAX_DEPARTURES_PER_ROUTE: 12 },
   '../utils/haptics': { tapFeedback: () => {} },
   '../utils/fontScale': { fs: value => value },
   './StatusParts': components,
@@ -165,7 +165,7 @@ function sheetProps() {
     schedule: timetable.routes.campus_to_station.schedule, now: dayjs('2026-10-15T07:00'),
     diagramType: 'weekday', nowMinutes: 420, remaining: 30, marked: new Set(['08:10']),
     reminderReady: true, reminderLoadState: 'ok', onReloadReminders() {}, lead: 10,
-    onChangeLead() {}, onSave: async () => true, saving: false, reminderError: null,
+    onSave: async () => true, saving: false, reminderError: null,
   }
 }
 
@@ -197,7 +197,7 @@ test('保存中は方向・リード時間・便選択を変更できない', ()
   const runner = createRunner(), load = loader(runner, componentMocks)
   const { FullTimetableSheet } = load('src/components/FullTimetableSheet.tsx')
   let changes = 0
-  const props = { ...sheetProps(), onChangeRoute: () => changes++, onChangeLead: () => changes++ }
+  const props = { ...sheetProps(), onChangeRoute: () => changes++ }
   let tree = runner.flush(FullTimetableSheet, props)
   findButton(tree, '通知を変更').props.onClick()
   tree = runner.flush(FullTimetableSheet, { ...props, saving: true })
@@ -206,8 +206,139 @@ test('保存中は方向・リード時間・便選択を変更できない', ()
   walk(tree, n => n.type === components.TimetableGrid)[0].props.onToggle('08:20')
   tree = runner.flush()
   assert.equal(changes, 0)
+  assert.equal(findButton(tree, '10分前').props['aria-pressed'], true)
   assert.deepEqual([...walk(tree, n => n.type === components.TimetableGrid)[0].props.selected], ['08:10'])
   assert.equal(walk(tree, n => n.type === 'fieldset' && n.props.disabled).length, 2)
+})
+
+test('何分前かの下書きはキャンセルで捨て、確定したときだけ保存へ渡す', async () => {
+  const runner = createRunner(), load = loader(runner, componentMocks), saves = []
+  const { FullTimetableSheet } = load('src/components/FullTimetableSheet.tsx')
+  let tree = runner.flush(FullTimetableSheet, { ...sheetProps(), onSave: async (...args) => { saves.push(args); return true } })
+  const press = label => { findButton(tree, label).props.onClick(); tree = runner.flush() }
+  const pressedLead = () => text(walk(tree, n => n.type === 'button' && n.props['aria-pressed'] === true))
+  press('通知を変更'); press('5分前')
+  assert.equal(pressedLead(), '5分前')
+  press('キャンセル'); press('通知を変更')
+  assert.equal(pressedLead(), '10分前', '前にキャンセルした値を持ち越さない')
+  press('5分前'); press('件の通知を設定')
+  assert.deepEqual(saves, [[['08:10'], 5]])
+})
+
+test('保存中の保存ボタンはフォーカスを失わせず（disabled にせず）、押し直しは無視する', () => {
+  const runner = createRunner(), load = loader(runner, componentMocks)
+  const { FullTimetableSheet } = load('src/components/FullTimetableSheet.tsx')
+  let saves = 0
+  const props = { ...sheetProps(), onSave: async () => { saves++; return true } }
+  let tree = runner.flush(FullTimetableSheet, props)
+  findButton(tree, '通知を変更').props.onClick()
+  tree = runner.flush(FullTimetableSheet, { ...props, saving: true })
+  const button = findButton(tree, '保存中...')
+  assert.equal(!!button.props.disabled, false)
+  assert.equal(button.props['aria-disabled'], true)
+  button.props.onClick()
+  assert.equal(saves, 0)
+})
+
+test('便の選択: 上限に達したら未選択のマスだけを押せなくし、1 件外せばまた押せる。上限を渡さなければ止めない', () => {
+  const schedule = Array.from({ length: 14 }, (_, i) => ({ departure: `${String(8 + i).padStart(2, '0')}:00`, note: '' }))
+  const disabled = (count, selectLimit) => {
+    const runner = createRunner()
+    const { TimetableGrid } = loader(runner, componentMocks)('src/components/TimetableGrid.tsx')
+    const selected = new Set(schedule.slice(0, count).map(entry => entry.departure))
+    const tree = runner.flush(TimetableGrid, { schedule, nowMinutes: 420, selectMode: true, selected, selectLimit, onToggle() {} })
+    return walk(tree, n => n.type === 'button').filter(n => n.props.disabled).map(n => text(n))
+  }
+  assert.deepEqual(disabled(12, 12), ['20:00', '21:00'])
+  assert.deepEqual(disabled(11, 12), [])
+  assert.deepEqual(disabled(12, undefined), [])
+
+  // シートは上限をグリッドへ渡し、案内文にも同じ数を出す
+  const runner = createRunner()
+  const { FullTimetableSheet } = loader(runner, componentMocks)('src/components/FullTimetableSheet.tsx')
+  findButton(runner.flush(FullTimetableSheet, sheetProps()), '通知を変更').props.onClick()
+  const tree = runner.flush()
+  assert.equal(walk(tree, n => n.type === components.TimetableGrid)[0].props.selectLimit, 12)
+  assert.ok(text(tree).includes('通知したい便をタップしてください（12 件まで選べます）。過ぎた便は選べません。'))
+})
+
+test('時刻表のマスの読み上げ: 次発・通知の印・備考が伝わる（色やアイコンだけにしない）', () => {
+  const schedule = [{ departure: '06:50', note: '' }, { departure: '08:10', note: '' }, { departure: '08:20', note: '最終' }]
+  const render = props => {
+    const runner = createRunner()
+    const { TimetableGrid } = loader(runner, componentMocks)('src/components/TimetableGrid.tsx')
+    return runner.flush(TimetableGrid, { schedule, nowMinutes: 420, currentDeparture: '08:10', marked: new Set(['08:20']), ...props })
+  }
+  const tree = render({})
+  assert.deepEqual(walk(tree, n => n.props.className === 'sr-only').map(text), ['（次発）'])
+  const cells = tree.props.children
+  assert.deepEqual(cells.map(text), ['06:50', '08:10（次発）', '08:20最終'])
+  assert.deepEqual(cells.map(cell => walk(cell, n => n.props.role === 'img').map(n => n.props['aria-label'])), [[], [], ['発車前の通知を設定済み']])
+
+  // 選択モードのボタンは本文が名前になる。aria-label で上書きすると備考の「最終」が消える
+  const buttons = walk(render({ selectMode: true, selected: new Set(['08:20']), onToggle() {} }), n => n.type === 'button')
+  assert.deepEqual(buttons.map(b => [text(b), b.props['aria-label'], b.props['aria-pressed']]), [
+    ['06:50', undefined, false], ['08:10（次発）', undefined, false], ['08:20最終', undefined, true],
+  ])
+})
+
+test('未読のドットは「未読のお知らせあり」と読み上げられ、未読が無ければ出ない', () => {
+  const label = tree => walk(tree, n => n.props.role === 'img').map(n => n.props['aria-label'])
+  for (const hasUnread of [true, false]) {
+    const expected = hasUnread ? ['未読のお知らせあり'] : []
+    for (const name of ['BottomTabBar', 'Sidebar']) {
+      const runner = createRunner()
+      const component = loader(runner, { ...componentMocks, './BusGlyph': { BusGlyph: marker('BusGlyph') } })(`src/components/${name}.tsx`)[name]
+      assert.deepEqual(label(runner.flush(component, { active: 'bus', onChange() {}, hasUnread })), expected, name)
+    }
+    const runner = createRunner()
+    const { MenuTab, MenuRow } = loader(runner, componentMocks, { 'src/components/MenuTab.tsx': '\nexports.MenuRow = MenuRow' })('src/components/MenuTab.tsx')
+    const rows = walk(MenuTab({ hasUnread }), n => n.type === MenuRow)
+    assert.deepEqual(rows.flatMap(row => label(MenuRow(row.props)).map(l => [row.props.title, l])), expected.map(l => ['お知らせ', l]))
+  }
+})
+
+test('全画面の画面の題は見出し（h1）にする', t => {
+  globals(t, { __APP_VERSION__: 'test' })
+  const headings = tree => walk(tree, n => n.type === 'h1').map(text)
+  const render = (name, props) => {
+    const runner = createRunner()
+    return runner.flush(loader(runner, componentMocks)(`src/components/${name}.tsx`)[name], { open: true, onClose() {}, ...props })
+  }
+  assert.deepEqual(headings(render('NewsScreen', { news: [], loading: false, error: null, readIds: new Set() })), ['お知らせ'])
+  assert.deepEqual(headings(render('WeeklyScreen', { days: [], loading: false, error: null, route: 'campus_to_station', now: dayjs('2026-10-15T07:00') })), ['週間ダイヤ'])
+  assert.deepEqual(headings(render('HelpScreen', {})), ['ヘルプ'])
+  const runner = createRunner()
+  const { NavBar } = loader(runner, componentMocks, { 'src/components/SettingsScreen.tsx': '\nexports.NavBar = NavBar' })('src/components/SettingsScreen.tsx')
+  assert.deepEqual(headings(runner.flush(NavBar, { title: '設定', onBack() {} })), ['設定'])
+})
+
+test('全時刻表シートのドラッグで閉じる操作は、開いたまま PC 幅からモバイル幅になっても付く', t => {
+  const runner = createRunner()
+  let desktop = true, enabled
+  const { FullTimetableSheet } = loader(runner, {
+    ...componentMocks,
+    '../hooks/useIsDesktop': { useIsDesktop: () => desktop },
+    '../hooks/useSheetDragToClose': { useSheetDragToClose: (_panel, _handle, open) => { enabled = open } },
+  })('src/components/FullTimetableSheet.tsx')
+  runner.flush(FullTimetableSheet, sheetProps())
+  assert.equal(enabled, false)
+  desktop = false
+  runner.flush()
+  assert.equal(enabled, true)
+  runner.flush(FullTimetableSheet, { ...sheetProps(), open: false })
+  assert.equal(enabled, false)
+
+  // フックは、無効から有効に変わった描画でグラバーへリスナーを付ける
+  globals(t, { setTimeout: () => 0, clearTimeout() {} })
+  const hookRunner = createRunner(), listeners = []
+  const panel = { current: { style: {} } }, handle = { current: null }
+  const { useSheetDragToClose } = loader(hookRunner)('src/hooks/useSheetDragToClose.ts')
+  const hook = open => useSheetDragToClose(panel, handle, open, () => {})
+  hookRunner.flush(hook, false)
+  handle.current = { addEventListener: type => listeners.push(type), removeEventListener() {} }
+  hookRunner.flush(hook, true)
+  assert.deepEqual(listeners, ['touchstart', 'touchmove', 'touchend', 'touchcancel'])
 })
 
 test('不正な対象日のシートは閉じアニメーション中も旧便を見せない', () => {
@@ -267,8 +398,8 @@ test('保存を二重送信せず、旧POST後に新方向を読み直してミ�
   runner.flush(hook, props); await tick()
   calls[0].resolve(response({ reminders: [{ route: 'campus_to_station', departure: '08:10', leadMinutes: 10 }] }))
   await tick(); let value = runner.flush()
-  const save = value.save(['08:20'])
-  assert.equal(await value.save(['08:10']), false)
+  const save = value.save(['08:20'], 10)
+  assert.equal(await value.save(['08:10'], 10), false)
   assert.equal(calls.filter(call => call.options?.method === 'POST').length, 1)
   runner.flush(hook, { ...props, route: 'station_to_campus' }); await tick()
   assert.equal(calls.length, 2, '旧POSTの確定前にGETしてはいけない')
@@ -284,25 +415,30 @@ test('保存を二重送信せず、旧POST後に新方向を読み直してミ�
   assert.equal(mirrors.length, 2)
 })
 
-test('日付・端末の変更やunmount後に旧POSTをミラーへ書き戻さない', async t => {
+test('日付・端末の変更やunmount後に旧POSTをミラーへ書き戻さず、endpoint が null でも写しを消さない', async t => {
   for (const change of [{ dateKey: '2026-10-16' }, { endpoint: null }, null]) {
     const { runner, calls, mirrors, hook, props } = reminderHarness(t)
     runner.flush(hook, props); await tick()
     calls[0].resolve(response({ reminders: [] })); await tick()
-    const value = runner.flush(), saved = value.save(['08:20'])
+    const value = runner.flush(), saved = value.save(['08:20'], 10)
     if (change) runner.flush(hook, { ...props, ...change })
     else runner.unmount()
     calls[1].resolve(response({ ok: true })); await saved; await tick()
-    assert.equal(mirrors.filter(Boolean).length, 1)
-    if (change?.endpoint === null) assert.equal(mirrors.at(-1), null)
+    assert.equal(mirrors.length, 1)
   }
+  // 起動直後（購読の確認が終わる前）の endpoint は null。ここで消すと、オフラインで開いたときに写しが戻らない
+  const { runner, calls, mirrors, hook, props } = reminderHarness(t)
+  assert.equal(runner.flush(hook, { ...props, endpoint: null }).loadState, 'idle')
+  await tick()
+  assert.equal(calls.length, 0)
+  assert.equal(mirrors.length, 0)
 })
 
 test('同方向の保存中に再読込しても古いGETは保存結果を消さない', async t => {
   const { runner, calls, mirrors, hook, props } = reminderHarness(t)
   runner.flush(hook, props); await tick()
   calls[0].resolve(response({ reminders: [] })); await tick()
-  const value = runner.flush(), saved = value.save(['08:20'])
+  const value = runner.flush(), saved = value.save(['08:20'], 10)
   value.reload(); runner.flush(); await tick()
   assert.equal(calls.length, 2)
   calls[1].resolve(response({ ok: true })); await saved; await tick()
@@ -318,12 +454,12 @@ test('GET失敗中は総入替保存せず、POST失敗時も既存の印とミ�
   calls[0].reject(new Error('offline')); await tick()
   let value = runner.flush()
   assert.equal(value.loadState, 'error')
-  assert.equal(await value.save(['08:20']), false)
+  assert.equal(await value.save(['08:20'], 10), false)
   assert.equal(calls.length, 1)
   value.reload(); runner.flush(); await tick()
   calls[1].resolve(response({ reminders: [{ route: props.route, departure: '08:10', leadMinutes: 10 }] }))
   await tick(); value = runner.flush()
-  const saved = value.save(['08:20'])
+  const saved = value.save(['08:20'], 10)
   calls[2].resolve({ ok: false, json: async () => ({ error: '保存できません' }) })
   assert.equal(await saved, false)
   value = runner.flush()
@@ -340,22 +476,287 @@ test('便の集合もリード時間もサーバの値と同じ保存は POST �
     runner.flush(hook, props); await tick()
     calls[0].resolve(response({ reminders: [{ route: 'campus_to_station', departure: '08:10', leadMinutes: 10 }] }))
     await tick(); let value = runner.flush()
-    assert.equal(await value.save(['08:10']), true)
+    assert.equal(await value.save(['08:10'], 10), true)
     assert.equal(posts(calls), 0)
     assert.equal(mirrors.length, 1, '送らなかった保存はミラーを書かない')
-    value.changeLead(15); value = runner.flush()
-    const saved = value.save(['08:10'])
+    const saved = value.save(['08:10'], 15)
     assert.equal(posts(calls), 1)
+    assert.equal(JSON.parse(calls.at(-1).options.body).leadMinutes, 15)
+    assert.equal(runner.flush().lead, 10, '保存が済むまでは元の値のまま')
     calls.at(-1).resolve(response({ ok: true }))
     assert.equal(await saved, true)
+    value = runner.flush()
+    assert.equal(value.lead, 15)
+    assert.equal(mirrors.at(-1).reminders[0].leadMinutes, 15)
+    const failed = value.save(['08:10'], 5)
+    calls.at(-1).resolve({ ok: false, json: async () => ({ error: '保存できません' }) })
+    assert.equal(await failed, false)
+    assert.equal(runner.flush().lead, 15, '失敗した保存の値は残さない')
   }
   {
     const { runner, calls, hook, props } = reminderHarness(t)
     runner.flush(hook, props); await tick()
     calls[0].resolve(response({ reminders: [] }))
     await tick(); const value = runner.flush()
-    assert.equal(await value.save([]), true)
+    assert.equal(await value.save([], 10), true)
     assert.equal(posts(calls), 0)
+  }
+})
+
+test('予約の一覧が無い 200 の応答を「予約 0 件」と扱わず、保存も写しの上書きもしない', async t => {
+  for (const body of [{}, { reminders: null }]) {
+    const { runner, calls, mirrors, hook, props } = reminderHarness(t)
+    runner.flush(hook, props); await tick()
+    calls[0].resolve(response(body)); await tick()
+    const value = runner.flush()
+    assert.equal(value.loadState, 'error')
+    assert.equal(await value.save(['08:20'], 10), false)
+    assert.equal(calls.length, 1)
+    assert.equal(mirrors.length, 0)
+  }
+})
+
+test('保存の失敗: サーバの文が無いとき（通信断・JSON でない応答）は、例外文や HTTP の番号を出さない', async t => {
+  const fail = [
+    call => call.reject(new TypeError('Load failed')),
+    call => call.resolve({ ok: false, status: 502, json: async () => { throw new SyntaxError('Unexpected token') } }),
+  ]
+  for (const settle of fail) {
+    const { runner, calls, hook, props } = reminderHarness(t)
+    runner.flush(hook, props); await tick()
+    calls[0].resolve(response({ reminders: [] })); await tick()
+    const saved = runner.flush().save(['08:20'], 10)
+    settle(calls[1])
+    assert.equal(await saved, false)
+    assert.equal(runner.flush().error, '通知を保存できませんでした。通信を確認して、もう一度お試しください')
+  }
+})
+
+/** 端末の購読のフック。購読・許可・SW の準備・サーバの応答を state で差し替える */
+function pushHarness(t, initial = {}) {
+  const runner = createRunner(), listeners = new Set()
+  const state = { permission: 'granted', existing: null, registered: true, requests: [], cleared: 0, prompts: 0, unsubscribed: 0, ...initial }
+  const subscription = {
+    endpoint: 'https://push.example.test/subscription',
+    toJSON: () => ({ endpoint: subscription.endpoint, keys: { p256dh: 'p', auth: 'a' } }),
+    unsubscribe: async () => { state.unsubscribed++; state.existing = null; return state.unsubscribeResult ?? true },
+  }
+  if (state.existing) state.existing = subscription
+  state.getSubscription ??= async () => state.existing
+  state.subscribe ??= async () => (state.existing = subscription)
+  state.fetch ??= async () => response({ publicKey: 'AAAA' })
+  const registration = { pushManager: { getSubscription: () => state.getSubscription(), subscribe: () => state.subscribe() } }
+  globals(t, {
+    window: {}, PushManager: class {},
+    Notification: { get permission() { return state.permission }, requestPermission: async () => { state.prompts++; return (state.permission = state.answer ?? 'granted') } },
+    navigator: { serviceWorker: { ready: state.ready ?? Promise.resolve(registration), getRegistration: async () => state.registered ? registration : undefined } },
+    document: { visibilityState: 'visible', addEventListener: (_type, fn) => listeners.add(fn), removeEventListener: (_type, fn) => listeners.delete(fn) },
+    fetch: (url, options) => { state.requests.push(`${options?.method ?? 'GET'} ${url}`); return state.fetch(url, options) },
+  })
+  const { usePushSubscription } = loader(runner, {
+    '../utils/platform': { isIOS: () => false, isStandalone: () => false },
+    '../utils/pushMirror': { clearPushMirror: () => { state.cleared++; return state.clearing ?? Promise.resolve() } },
+  })('src/hooks/usePushSubscription.ts')
+  /** 設定アプリなどから戻る（前面に出る） */
+  const comeBack = () => { for (const fn of [...listeners]) fn(); return runner.flush() }
+  return { runner, state, subscription, hook: usePushSubscription, comeBack, listeners }
+}
+
+test('通知の起動時の確認: SW の準備を待たずに購読の有無を読み、許可は要求しない', async t => {
+  const never = new Promise(() => {})
+  for (const [initial, status] of [
+    [{ registered: false }, 'idle'],
+    [{ existing: true }, 'subscribed'],
+    [{}, 'idle'],
+    [{ getSubscription: async () => { throw new Error('broken') } }, 'idle'],
+  ]) {
+    const { runner, state, subscription, hook, listeners } = pushHarness(t, { ready: never, ...initial })
+    runner.flush(hook); await tick()
+    const value = runner.flush()
+    assert.equal(value.status, status)
+    assert.equal(value.endpoint, status === 'subscribed' ? subscription.endpoint : null)
+    assert.equal(state.prompts, 0)
+    assert.equal(state.cleared, 0)
+    runner.unmount()
+    assert.equal(listeners.size, 0)
+  }
+})
+
+test('通知の許可を端末の設定で変えて戻ると、表示が追いつく。拒否の赤字も残さない', async t => {
+  const { runner, state, subscription, hook, comeBack } = pushHarness(t, { permission: 'default', answer: 'denied' })
+  runner.flush(hook); await tick()
+  await runner.flush().enable()
+  let value = runner.flush()
+  assert.equal(value.status, 'denied')
+  assert.equal(value.error, '通知が許可されませんでした')
+  state.permission = 'granted'; state.existing = subscription
+  comeBack(); await tick(); value = runner.flush()
+  assert.equal(value.status, 'subscribed')
+  assert.equal(value.endpoint, subscription.endpoint)
+  assert.equal(value.error, null)
+  state.permission = 'denied'
+  value = comeBack()
+  assert.equal(value.status, 'denied')
+  assert.equal(state.prompts, 1, '戻ったときに許可を要求しない')
+})
+
+test('通知の許可は、オンの操作で変わった値も覚える（戻ったときに変化を取り違えない）', async t => {
+  // 拒否したあと、ブラウザの設定で「未選択」へ戻して戻る: 起動時と同じ値でも、変化として拾う
+  {
+    const { runner, state, hook, comeBack } = pushHarness(t, { permission: 'default', answer: 'denied' })
+    runner.flush(hook); await tick()
+    await runner.flush().enable()
+    assert.equal(runner.flush().status, 'denied')
+    state.permission = 'default'
+    comeBack(); await tick()
+    const value = runner.flush()
+    assert.equal(value.status, 'idle')
+    assert.equal(value.error, null)
+  }
+  // オンにしたあと、オフに失敗した赤字は、許可を変えずに戻っただけでは消さない
+  {
+    const failing = async url => { if (url === '/api/subscribe') throw new TypeError('Load failed'); return response({ publicKey: 'AAAA' }) }
+    const { runner, state, subscription, hook, comeBack } = pushHarness(t, { permission: 'default' })
+    runner.flush(hook); await tick()
+    state.fetch = async url => url === '/api/subscribe' ? response({}) : response({ publicKey: 'AAAA' })
+    await runner.flush().enable()
+    assert.equal(runner.flush().status, 'subscribed')
+    state.fetch = failing
+    await runner.flush().disable()
+    const message = '通知をオフにできませんでした。通信を確認して、もう一度お試しください'
+    assert.equal(runner.flush().error, message)
+    // 戻ったときの購読の読み取りが失敗しても、「オン」を「オフ」に変えない
+    state.getSubscription = async () => { throw new Error('broken') }
+    comeBack(); await tick()
+    const value = runner.flush()
+    assert.equal(value.error, message)
+    assert.equal(value.status, 'subscribed')
+    assert.equal(value.endpoint, subscription.endpoint)
+  }
+})
+
+test('通知をオンにする処理の途中で前面に戻っても、登録前の購読を「オン」と読まない', async t => {
+  const posting = deferred()
+  const { runner, state, hook, comeBack } = pushHarness(t, {
+    permission: 'default',
+    fetch: async url => url === '/api/subscribe' ? posting.promise : response({ publicKey: 'AAAA' }),
+  })
+  runner.flush(hook); await tick()
+  const reading = deferred()
+  const enabling = runner.flush().enable()
+  // 許可のダイアログで隠れたページが、requestPermission の解決より先に前面に戻る。
+  // 許可の値は変わっているので購読の読み直しが走り、その結果は処理中のあいだに届く
+  state.getSubscription = () => reading.promise
+  comeBack(); await tick()
+  assert.equal(state.requests.at(-1), 'POST /api/subscribe')
+  reading.resolve(state.existing); await tick()
+  assert.equal(runner.flush().status, 'idle')
+  posting.reject(new TypeError('Load failed'))
+  await enabling
+  const value = runner.flush()
+  assert.equal(value.status, 'idle')
+  assert.equal(value.busy, false)
+  assert.equal(state.unsubscribed, 1)
+})
+
+test('通知をオンにできないとき: SW の準備は 10 秒で諦め、サーバの文だけをそのまま出す', async t => {
+  const fallback = '通知をオンにできませんでした。通信の状態を確認し、しばらくしてからもう一度お試しください'
+  const subscribeFails = result => async url => url === '/api/subscribe' ? result() : response({ publicKey: 'AAAA' })
+  for (const [initial, message] of [
+    [{ subscribe: async () => { throw new DOMException('Registration failed', 'AbortError') } }, fallback],
+    [{ fetch: async () => { throw new TypeError('Load failed') } }, fallback],
+    [{ fetch: subscribeFails(() => ({ ok: false, status: 502, json: async () => { throw new SyntaxError('Unexpected token') } })) }, fallback],
+    [{ fetch: subscribeFails(() => ({ ok: false, status: 400, json: async () => ({ error: 'サーバの文' }) })) }, 'サーバの文'],
+  ]) {
+    const { runner, hook } = pushHarness(t, initial)
+    runner.flush(hook); await tick()
+    await runner.flush().enable()
+    const value = runner.flush()
+    assert.equal(value.error, message)
+    assert.equal(value.status, 'idle')
+    assert.equal(value.busy, false)
+  }
+
+  const { runner, hook } = pushHarness(t, { ready: new Promise(() => {}) })
+  runner.flush(hook); await tick()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  void runner.flush().enable()
+  await tick()
+  t.mock.timers.tick(9_999); await tick()
+  assert.equal(runner.flush().busy, true)
+  // enable() の完了は待たない。上限が無くなったときに、固まらずに失敗として終わらせるため
+  t.mock.timers.tick(1); await tick()
+  const value = runner.flush()
+  assert.equal(value.busy, false)
+  assert.equal(value.error, '通知の準備ができませんでした。アプリを開き直してからもう一度お試しください')
+})
+
+test('通知をオフにする: SW の準備・IndexedDB の応答・unsubscribe の false で止まらず、失敗したら「オン」のまま', async t => {
+  const never = new Promise(() => {})
+  for (const initial of [
+    { existing: true, ready: never, clearing: never },
+    { existing: true, unsubscribeResult: false },
+    { registered: false },
+  ]) {
+    const { runner, state, hook } = pushHarness(t, initial)
+    runner.flush(hook); await tick()
+    void runner.flush().disable()
+    await tick()
+    const value = runner.flush()
+    assert.equal(value.status, 'idle')
+    assert.equal(value.endpoint, null)
+    assert.equal(value.error, null)
+    assert.equal(value.busy, false)
+    assert.equal(state.cleared, 1)
+    assert.deepEqual(state.requests, initial.existing ? ['DELETE /api/subscribe'] : [])
+  }
+
+  const { runner, state, hook } = pushHarness(t, { existing: true, fetch: async () => { throw new TypeError('Load failed') } })
+  runner.flush(hook); await tick()
+  await runner.flush().disable()
+  const value = runner.flush()
+  assert.equal(value.status, 'subscribed')
+  assert.equal(value.error, '通知をオフにできませんでした。通信を確認して、もう一度お試しください')
+  assert.equal(state.unsubscribed, 0)
+  assert.equal(state.cleared, 0)
+})
+
+test('設定の通知トグル: 状態ごとに押せるかを決め、処理中はフォーカスを失わせずに押し直しを無視する', () => {
+  let calls = 0
+  const render = props => {
+    const runner = createRunner()
+    const { ReminderSection } = loader(runner, componentMocks)('src/components/ReminderSection.tsx')
+    return runner.flush(ReminderSection, { busy: false, error: null, onEnable: () => calls++, onDisable: () => calls++, ...props })
+  }
+  const button = tree => walk(tree, n => n.type === 'button')[0]
+  for (const [status, label, canToggle] of [
+    ['unsupported', 'この環境では利用できません', false],
+    ['ios-needs-install', 'ホーム画面への追加が必要です', false],
+    ['denied', '通知が拒否されています', false],
+    ['idle', 'オフ', true],
+    ['subscribed', 'オン', true],
+  ]) {
+    const tree = render({ status })
+    assert.ok(text(tree).includes(label), status)
+    assert.equal(button(tree).props.disabled, !canToggle, status)
+    assert.equal(walk(tree, n => n.type?.name === 'Switch').length, canToggle ? 1 : 0, status)
+  }
+  assert.ok(text(render({ status: 'denied' })).includes('iPhone・iPad は「設定」アプリの「通知」で'))
+  // 処理の結果は、ボタンの外に常にある role="status" が読み上げる
+  const announced = props => {
+    const tree = render(props)
+    assert.equal(walk(button(tree), n => n.props.role === 'status').length, 0)
+    return walk(tree, n => n.props.role === 'status').map(text)
+  }
+  assert.deepEqual(announced({ status: 'idle' }), ['オフ'])
+  assert.deepEqual(announced({ status: 'idle', busy: true }), ['処理中...'])
+  assert.deepEqual(announced({ status: 'subscribed' }), ['オン'])
+  for (const status of ['idle', 'subscribed']) {
+    const pressed = button(render({ status, busy: true }))
+    assert.equal(pressed.props.disabled, false)
+    assert.equal(pressed.props['aria-disabled'], true)
+    pressed.props.onClick()
+    assert.equal(calls, 0)
   }
 })
 
@@ -685,19 +1086,20 @@ function appHarness(t) {
   const runner = createRunner(), state = {
     now: dayjs('2026-10-15T07:00'), stale: false, refresh: async () => true,
     weekReloads: 0, newsReloads: 0, rejectRelated: false, pendingRelated: null,
-    timetable, loading: false, error: null, needRefresh: false, toasts: [],
+    timetable, loading: false, error: null, isOnline: true, needRefresh: false, toasts: [], scrolls: [],
+    push: { status: 'idle', endpoint: null }, reminders: { marked: new Set(), loadState: 'idle' }, updateServiceWorker() {},
   }
-  globals(t, { window: { matchMedia: () => ({ matches: false }), setTimeout, clearTimeout } })
+  globals(t, { window: { matchMedia: () => ({ matches: false }), setTimeout, clearTimeout, scrollTo: (x, y) => { state.scrolls.push([x, y]) } } })
   const componentNames = ['StatusCard', 'StatusBand', 'RouteToggle', 'NextBusCard', 'UpcomingList', 'FullTimetableSheet', 'BellIcon', 'EndOfServiceCard', 'SpecialScheduleCard', 'BottomTabBar', 'Sidebar', 'MapTab', 'MenuTab', 'NewsScreen', 'WeeklyScreen', 'SettingsScreen', 'HelpScreen', 'UpdateBanner']
   const mocks = {
     '@phosphor-icons/react': componentMocks['@phosphor-icons/react'],
-    'virtual:pwa-register/react': { useRegisterSW: () => ({ needRefresh: [state.needRefresh], updateServiceWorker() {} }) },
+    'virtual:pwa-register/react': { useRegisterSW: () => ({ needRefresh: [state.needRefresh], updateServiceWorker: state.updateServiceWorker }) },
     './hooks/useSettings': { useSettings: () => ({ settings: { defaultRoute: 'campus_to_station', fontSize: 'medium', theme: 'light' } }) },
     './hooks/useJSTClock': { useJSTClock: () => state.now },
     './hooks/useTimetable': { useTimetable: () => ({ timetable: state.timetable, tomorrowTimetable: null, loading: state.loading, refetching: false, error: state.error, stale: state.stale, fetchedAt: Date.now(), refresh: () => state.refresh() }) },
-    './hooks/useOnlineStatus': { useOnlineStatus: () => true },
-    './hooks/usePushSubscription': { usePushSubscription: () => ({ status: 'idle', endpoint: null }) },
-    './hooks/useDepartureReminders': { useDepartureReminders: () => ({ marked: new Set(), loadState: 'idle' }) },
+    './hooks/useOnlineStatus': { useOnlineStatus: () => state.isOnline },
+    './hooks/usePushSubscription': { usePushSubscription: () => state.push },
+    './hooks/useDepartureReminders': { useDepartureReminders: () => state.reminders },
     './hooks/useNews': { useNews: () => ({ news: [], readIds: new Set(), reload: async () => { state.newsReloads++; if (state.rejectRelated) throw new Error('news offline'); await state.pendingRelated } }) },
     './hooks/useWeekTimetables': { useWeekTimetables: () => ({ days: [], reload: async () => { state.weekReloads++; if (state.rejectRelated) throw new Error('week offline'); await state.pendingRelated } }) },
     './hooks/useNativeBounce': { useNativeBounce() {} },
@@ -780,6 +1182,33 @@ test('ホームの日付ピルの読み上げに、ダイヤ種別（DayBadge �
   assert.equal(pill.props['aria-label'], '10月15日（木）label:weekday・週間ダイヤを開く')
 })
 
+test('データの状態の変化は、常にある 1 つの role="status" が読み上げる。帯・カードの見出しと同じ文にする', t => {
+  const { runner, App, state } = appHarness(t)
+  const load = loader(createRunner(), componentMocks)
+  const { StatusBand } = load('src/components/StatusBand.tsx')
+  const { StatusCard } = load('src/components/StatusCard.tsx')
+  const normal = { timetable, error: null, stale: false, isOnline: true }
+  for (const [change, headline, Shown] of [
+    [{}, '', null],
+    [{ isOnline: false }, 'オフラインです', StatusBand],
+    [{ error: 'x' }, '時刻表を取得できませんでした', StatusBand],
+    [{ stale: true }, '日付が変わりました', StatusCard],
+    [{ error: 'x', timetable: null }, '時刻表を取得できませんでした', StatusCard],
+    [{}, '', null],
+  ]) {
+    Object.assign(state, normal, change)
+    const tree = runner.renderOnce(App)
+    const live = walk(tree, n => n.props.role === 'status')
+    assert.deepEqual(live.map(text), [headline], JSON.stringify(change))
+    // 背面レイヤーの中に置くと、オーバーレイを開いている間は inert になって伝わらない
+    const background = walk(tree, n => n.props.className === 'app-shell')
+    assert.equal(walk(background, n => n.props.role === 'status').length, 0)
+    const shown = walk(tree, n => n.type?.name === 'StatusBand' || n.type?.name === 'StatusCard')
+    assert.equal(shown.length, Shown ? 1 : 0, JSON.stringify(change))
+    if (Shown) assert.ok(text(Shown(shown[0].props)).includes(headline))
+  }
+})
+
 test('マップタブ: 座標が届くまではバスタブと同じ読み込み中・取得失敗の表示を出し、stale のときは地図を出す', t => {
   const named = (tree, name) => walk(tree, n => n.type?.name === name)
   for (const [change, expected] of [
@@ -794,6 +1223,67 @@ test('マップタブ: 座標が届くまではバスタブと同じ読み込み
     for (const name of ['Spinner', 'StatusCard', 'MapTab']) {
       assert.equal(named(tree, name).length, name === expected ? 1 : 0, `${JSON.stringify(change)} で ${name}`)
     }
+  }
+})
+
+test('タブを選ぶと文書の先頭へ戻す（前のタブのスクロール量を持ち越さない）', t => {
+  // 下タブ（モバイル）とサイドバー（PC）のどちらから選んでも同じ
+  for (const name of ['BottomTabBar', 'Sidebar']) {
+    const { runner, App, state } = appHarness(t)
+    const tabs = () => walk(runner.renderOnce(App), n => n.type?.name === name)[0]
+    tabs().props.onChange('menu')
+    assert.deepEqual(state.scrolls, [[0, 0]], name)
+    assert.equal(tabs().props.active, 'menu', name)
+    // 表示中のタブをもう一度押したときも先頭へ戻す
+    tabs().props.onChange('menu')
+    assert.deepEqual(state.scrolls, [[0, 0], [0, 0]], name)
+  }
+})
+
+test('通知の件数と印は、当日の時刻表に実在する予約だけを数える', t => {
+  for (const [marked, summary, expected] of [
+    [['08:10', '23:59'], '本日 1 件設定中 ・ 10分前', ['08:10']],
+    [['23:59'], '未設定', []],
+  ]) {
+    const { runner, App, state } = appHarness(t)
+    state.push = { status: 'subscribed', endpoint: 'https://push.example.test/subscription' }
+    state.reminders = { marked: new Set(marked), loadState: 'ok', lead: 10 }
+    const tree = runner.renderOnce(App)
+    assert.ok(text(findButton(tree, '発車前に通知')).includes(summary), summary)
+    assert.deepEqual([...walk(tree, n => n.type === components.FullTimetableSheet)[0].props.marked], expected)
+  }
+})
+
+test('次のバスのカードはルートごとに作り直す（ゲージを前のルートの角度から動かさない）', t => {
+  const { runner, App } = appHarness(t)
+  const named = (tree, name) => walk(tree, n => n.type?.name === name)[0]
+  let tree = runner.renderOnce(App)
+  const before = named(tree, 'NextBusCard').key
+  named(tree, 'RouteToggle').props.onChange('station_to_campus')
+  tree = runner.renderOnce()
+  assert.equal(named(tree, 'NextBusCard').props.next.entry.departure, '08:35')
+  assert.notEqual(named(tree, 'NextBusCard').key, before)
+})
+
+test('待機中の SW: 起動から 5 秒以内は自動で 1 回だけ適用し、それ以降はバナーを出す。App は自分で waiting を探さない', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 9, 14, 22, 0, 0) })
+  for (const [elapsed, applied, banners] of [[4_999, 1, 0], [5_000, 0, 1]]) {
+    const { runner, App, state } = appHarness(t)
+    const updates = [], lookups = []
+    state.updateServiceWorker = reload => { updates.push(reload) }
+    globals(t, {
+      window: { ...globalThis.window, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) },
+      document: { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, documentElement: { classList: { toggle() {} }, style: { setProperty() {} } } },
+      navigator: { serviceWorker: { addEventListener() {}, removeEventListener() {}, getRegistration: async () => { lookups.push(1) } } },
+    })
+    runner.flush(App)
+    t.mock.timers.tick(elapsed)
+    state.needRefresh = true
+    const tree = runner.flush()
+    assert.deepEqual(updates, Array(applied).fill(true))
+    assert.equal(walk(tree, n => n.type?.name === 'UpdateBanner').length, banners)
+    assert.equal(lookups.length, 0)
+    runner.unmount()
   }
 })
 
@@ -841,6 +1331,28 @@ test('お知らせが 0 件のときは空の表示を出し、読み込み中�
   assert.equal(showsEmpty({ loading: true }), false)
   assert.equal(showsEmpty({ error: '/data/news.json の取得に失敗しました (500)' }), false)
   assert.equal(showsEmpty({ news: [{ id: 1, title: 'お知らせ', tag: 'info', tagLabel: 'お知らせ', unread: false }] }), false)
+})
+
+test('文字を選んでコピーできるのは、お知らせ詳細の題と本文、エラー文だけ', () => {
+  const selectable = tree => walk(tree, n => String(n.props.className ?? '').split(' ').includes('selectable'))
+  const render = (file, name, props, expose) => {
+    const runner = createRunner()
+    return runner.flush(loader(runner, componentMocks, expose && { [file]: expose })(file)[name], props)
+  }
+  const news = 'src/components/NewsScreen.tsx'
+  const [title, body, ...rest] = selectable(render(news, 'NewsDetail', { item: { title: '題', body: '<p>本文</p>', tag: 'info', tagLabel: '案内' }, onBack() {} }, '\nexports.NewsDetail = NewsDetail'))
+  assert.deepEqual([title.type, text(title), body.props.dangerouslySetInnerHTML.__html, rest.length], ['h2', '題', '<p>本文</p>', 0])
+
+  const base = { open: true, onClose() {}, news: [], loading: false, readIds: new Set() }
+  assert.deepEqual(selectable(render(news, 'NewsScreen', { ...base, error: '取得の失敗' })).map(text), ['取得の失敗'])
+  const card = { status: 'no-data', isOnline: true, fetchedAt: null, now: dayjs('2026-10-15T07:00'), refreshing: false, onRetry() {}, errorMessage: '取得の失敗' }
+  assert.deepEqual(selectable(render('src/components/StatusCard.tsx', 'StatusCard', card)).map(text), ['取得の失敗'])
+  assert.deepEqual(selectable(render('src/components/ReminderSection.tsx', 'ReminderSection', { status: 'idle', busy: false, error: 'オンの失敗' })).map(text), ['オンの失敗'])
+
+  const runner = createRunner()
+  const { FullTimetableSheet } = loader(runner, componentMocks)('src/components/FullTimetableSheet.tsx')
+  findButton(runner.flush(FullTimetableSheet, { ...sheetProps(), reminderError: '保存の失敗' }), '通知を変更').props.onClick()
+  assert.deepEqual(selectable(runner.flush()).map(text), ['保存の失敗'])
 })
 
 test('週間ダイヤの各行の読み上げに、ダイヤ種別（DayBadge のラベル）が入る', () => {

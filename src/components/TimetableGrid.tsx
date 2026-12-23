@@ -14,7 +14,7 @@ interface Props {
   nowMinutes: number | null
   /**
    * 通知を設定済みの便（"HH:mm"）。ベル印を付ける。
-   * 以下 3 つの prop は未指定なら従来どおりの描画になる。週間ダイヤの日別ビューは
+   * この prop と、以下の選択用の prop（selectMode から onToggle まで）は未指定なら従来どおりの描画になる。週間ダイヤの日別ビューは
    * 渡さないので、この機能の追加による影響を受けない。
    */
   marked?: ReadonlySet<string>
@@ -22,6 +22,8 @@ interface Props {
   selectMode?: boolean
   /** 選択モードで選ばれている便 */
   selected?: ReadonlySet<string>
+  /** 選べる便の上限。達したら未選択のマスを押せなくする。未指定なら止めない */
+  selectLimit?: number
   /** マスのタップ。選択モードのときだけ呼ばれる */
   onToggle?: (departure: string) => void
   /**
@@ -50,6 +52,7 @@ export function TimetableGrid({
   marked,
   selectMode = false,
   selected,
+  selectLimit,
   onToggle,
   futureBg = 'var(--bg-card2)',
 }: Props) {
@@ -58,6 +61,7 @@ export function TimetableGrid({
   // 選択セルは白文字を載せる塗りなので、テーマで反転しないトークンを使う
   const selectedBg = 'var(--route-selected-bg)'
   const selectedRing = 'var(--route-selected-ring)'
+  const limitReached = selectLimit !== undefined && (selected?.size ?? 0) >= selectLimit
 
   return (
     <div className="grid grid-cols-3 gap-[7px]">
@@ -68,8 +72,8 @@ export function TimetableGrid({
         const isCurrent = bus.departure === currentDeparture
         const isMarked = marked?.has(bus.departure) ?? false
         const isSelected = selectMode && (selected?.has(bus.departure) ?? false)
-        // 過ぎた便には通知を設定できない
-        const selectable = selectMode && !isPast && depMin !== null
+        // 過ぎた便には通知を設定できない。上限に達したら、選択済みの便だけを押せる（外せる）ままにする
+        const selectable = selectMode && !isPast && depMin !== null && (isSelected || !limitReached)
 
         const background = isSelected
           ? selectedBg
@@ -95,6 +99,9 @@ export function TimetableGrid({
           <>
             <span className="text-[calc(16px*var(--font-scale))] font-extrabold" style={{ color, letterSpacing: '-.3px' }}>
               {bus.departure}
+              {/* 色でしか示していない次発を読み上げにも伝える。過ぎた便には付けない
+                  （時刻順なので次発より前と分かり、ほとんどのマスで読む量が増えるため） */}
+              {isCurrent && <span className="sr-only">（次発）</span>}
             </span>
             {/*
               備考（現状は「最終」のみ）。行として下に積むとそのマスだけ縦に伸び、
@@ -114,7 +121,8 @@ export function TimetableGrid({
                 見落とされたため、マスの内側の右上に 14px で置く（備考ラベルは左上なので重ならない） */}
             {isMarked && !selectMode && (
               <span
-                aria-hidden="true"
+                role="img"
+                aria-label="発車前の通知を設定済み"
                 className="absolute flex"
                 style={{ top: 4, right: 6, color: 'var(--route-accent-fg)' }}
               >
@@ -135,8 +143,8 @@ export function TimetableGrid({
               type="button"
               disabled={!selectable}
               onClick={() => selectable && onToggle?.(bus.departure)}
+              // 名前は本文（時刻・次発・備考）に任せる。aria-label を付けると備考の「最終」が読まれない
               aria-pressed={isSelected}
-              aria-label={`${bus.departure} 発${isSelected ? '（通知を設定）' : ''}`}
               className={boxClass}
               style={{
                 minHeight: 46,

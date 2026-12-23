@@ -5,6 +5,7 @@ import { usePressable } from '../hooks/usePressable'
 import { RetryButton, StatusIcon } from './StatusParts'
 import type { NewsItem } from '../types/timetable'
 import { fs } from '../utils/fontScale'
+import { SUBSCREEN_NAV_PADDING } from '../constants/layout'
 
 // news.json は Git 管理の信頼できる静的ソース前提。CMS 等の動的ソースに切り替える場合は body のサニタイズ（DOMPurify 等）を必須にすること。
 
@@ -112,7 +113,7 @@ function NewsDetail({ item, onBack }: { item: NewsItem; onBack: () => void }) {
     /* overflow:hidden の本パネル自体がスクロールコンテナ扱いになり親の touchAction が
        効かないため、ここにも touchAction を付けて NavBar 起点の貫通スクロールを防ぐ */
     <div style={{ position: 'absolute', inset: 0, background: 'var(--bg-page)', display: 'flex', flexDirection: 'column', overflow: 'hidden', zIndex: 10, transition: 'background 0.35s', touchAction: 'pinch-zoom' }}>
-      <div ref={backRef} style={{ background: 'var(--bg-card)', padding: '52px 18px 14px', borderBottom: '.5px solid var(--border2)', flexShrink: 0, transition: 'background 0.35s' }}>
+      <div ref={backRef} style={{ background: 'var(--bg-card)', padding: SUBSCREEN_NAV_PADDING, borderBottom: '.5px solid var(--border2)', flexShrink: 0, transition: 'background 0.35s' }}>
         <div className="pc-bounded" style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
           <BackButton label="お知らせ" onClick={onBack} />
         </div>
@@ -124,11 +125,12 @@ function NewsDetail({ item, onBack }: { item: NewsItem; onBack: () => void }) {
           <NewsTag tag={item.tag} tagLabel={item.tagLabel} />
           <span style={{ fontSize: fs(12), color: 'var(--text-muted)' }}>{item.date}</span>
         </div>
-        <p style={{ fontSize: fs(20), fontWeight: 800, color: 'var(--text-primary)', lineHeight: 1.3, marginBottom: 16, letterSpacing: '-.3px' }}>
+        <h2 className="selectable" style={{ fontSize: fs(20), fontWeight: 800, color: 'var(--text-primary)', lineHeight: 1.3, marginBottom: 16, letterSpacing: '-.3px' }}>
           {item.title}
-        </p>
+        </h2>
         <div style={{ height: .5, background: 'var(--border2)', marginBottom: 16 }} />
         <div
+          className="selectable"
           style={{ fontSize: fs(14), color: 'var(--text-secondary)', lineHeight: 1.8 }}
           dangerouslySetInnerHTML={{ __html: item.body }}
         />
@@ -194,10 +196,10 @@ export function NewsScreen({ open, onClose, news, loading, error, readIds, markA
       touchAction: 'pinch-zoom',
     }}>
       {/* ナビバー */}
-      <div ref={navRef} style={{ background: 'var(--bg-card)', padding: '52px 18px 14px', borderBottom: '.5px solid var(--border2)', flexShrink: 0, transition: 'background 0.35s' }}>
+      <div ref={navRef} style={{ background: 'var(--bg-card)', padding: SUBSCREEN_NAV_PADDING, borderBottom: '.5px solid var(--border2)', flexShrink: 0, transition: 'background 0.35s' }}>
         <div className="pc-bounded" style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
           <BackButton label="戻る" onClick={onClose} />
-          <span style={{ fontSize: fs(17), fontWeight: 700, color: 'var(--text-primary)', letterSpacing: '-.3px' }}>お知らせ</span>
+          <h1 style={{ fontSize: fs(17), fontWeight: 700, color: 'var(--text-primary)', letterSpacing: '-.3px' }}>お知らせ</h1>
         </div>
       </div>
 
@@ -217,7 +219,7 @@ export function NewsScreen({ open, onClose, news, loading, error, readIds, markA
               <p className="text-[calc(14px*var(--font-scale))] font-bold leading-normal" style={{ color: 'var(--text-primary)' }}>
                 お知らせを取得できませんでした
               </p>
-              <p className="text-[calc(12px*var(--font-scale))] leading-relaxed" style={{ color: 'var(--chip-text)' }}>
+              <p className="selectable text-[calc(12px*var(--font-scale))] leading-relaxed" style={{ color: 'var(--chip-text)' }}>
                 {error}
               </p>
               <RetryButton size="lg" refreshing={reloading} onRetry={handleRetry} />

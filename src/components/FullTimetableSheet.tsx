@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { Dayjs } from 'dayjs'
 import type { ScheduleEntry, RouteKey, DiagramType } from '../types/timetable'
 import { tapFeedback } from '../utils/haptics'
-import { LEAD_OPTIONS, type ReminderLead, type ReminderLoadState } from '../hooks/useDepartureReminders'
+import { LEAD_OPTIONS, MAX_DEPARTURES_PER_ROUTE, type ReminderLead, type ReminderLoadState } from '../hooks/useDepartureReminders'
 import { TimetableGrid } from './TimetableGrid'
 import { RouteToggle } from './RouteToggle'
 import { DayBadge } from './DayBadge'
@@ -35,8 +35,7 @@ interface Props {
   reminderLoadState: ReminderLoadState
   onReloadReminders: () => void
   lead: ReminderLead
-  onChangeLead: (value: ReminderLead) => void
-  onSave: (departures: string[]) => Promise<boolean>
+  onSave: (departures: string[], leadMinutes: ReminderLead) => Promise<boolean>
   saving: boolean
   reminderError: string | null
 }
@@ -63,7 +62,6 @@ export function FullTimetableSheet({
   reminderLoadState,
   onReloadReminders,
   lead,
-  onChangeLead,
   onSave,
   saving,
   reminderError,
@@ -74,6 +72,8 @@ export function FullTimetableSheet({
   // 方向・日付・便一覧・読み込み状態が変わった最初の描画から旧選択を使わせない。
   const selectMode = open && selectionKey === contextKey && reminderReady && reminderLoadState === 'ok'
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
+  // 「何分前」も便と同じく、保存するまではここの下書き。キャンセルすれば捨てられる
+  const [draftLead, setDraftLead] = useState(lead)
   const rootRef = useOverlayA11y(open, { onEscape: onClose })
   const grabberRef = useRef<HTMLDivElement>(null)
   // 1024px以上は下からのシートではなく中央モーダル（見た目の入れ物だけの
@@ -83,9 +83,9 @@ export function FullTimetableSheet({
 
   // 開いている間は背面のホームを固定する（シートの非スクロール領域から背面が動くため）
   useBodyScrollLock(open)
-  // 上グラバーを下へ引いて閉じる（PCではグラバー自体を描画しないため、
-  // handleRef.current が null になり useSheetDragToClose は早期returnして無効化される）
-  useSheetDragToClose(rootRef, grabberRef, open, onClose)
+  // 上グラバーを下へ引いて閉じる。PC 幅ではグラバーを描画しないので無効にする。開いたまま
+  // 幅の境をまたいだとき（iPad の回転・分割表示など）は、ここが変わってリスナーを張り直す
+  useSheetDragToClose(rootRef, grabberRef, open && !desktop, onClose)
 
   // 閉じた後や文脈が変わった後に、前の選択を復活させない。
   useEffect(() => {
@@ -102,6 +102,7 @@ export function FullTimetableSheet({
     tapFeedback(8)
     const available = new Set(schedule.map(entry => entry.departure))
     setSelected(new Set([...marked].filter(departure => available.has(departure))))
+    setDraftLead(lead)
     setSelectionKey(contextKey)
   }
 
@@ -118,7 +119,7 @@ export function FullTimetableSheet({
   const commit = async () => {
     if (!selectMode || saving) return
     tapFeedback(10)
-    const ok = await onSave(Array.from(selected))
+    const ok = await onSave(Array.from(selected), draftLead)
     if (ok) setSelectionKey(null)
   }
 
@@ -236,7 +237,8 @@ export function FullTimetableSheet({
                       onClick={() => { if (!saving) { tapFeedback(8); setSelectionKey(null) } }}
                       disabled={saving}
                       className="text-[calc(12px*var(--font-scale))] font-bold"
-                      style={{ color: 'var(--route-accent-fg)', background: 'none', border: 'none', cursor: 'pointer' }}
+                      // padding と同じ量の負の margin で、文字の位置を変えずに押せる範囲だけを広げる
+                      style={{ color: 'var(--route-accent-fg)', background: 'none', border: 'none', cursor: 'pointer', padding: '8px 12px', margin: '-8px -12px' }}
                     >
                       キャンセル
                     </button>
@@ -247,12 +249,12 @@ export function FullTimetableSheet({
                   </p>
                   <div className="flex gap-[2px] rounded-[20px] p-[3px] mb-3" style={{ background: 'var(--bg-input)' }}>
                     {LEAD_OPTIONS.map(option => {
-                      const active = option === lead
+                      const active = option === draftLead
                       return (
                         <button
                           key={option}
                           type="button"
-                          onClick={() => { if (!saving) { tapFeedback(6); onChangeLead(option) } }}
+                          onClick={() => { if (!saving) { tapFeedback(6); setDraftLead(option) } }}
                           disabled={saving}
                           aria-pressed={active}
                           className="flex-1 rounded-[18px] py-[5px] text-[calc(11.5px*var(--font-scale))] font-bold tabular-nums"
@@ -271,7 +273,7 @@ export function FullTimetableSheet({
                   </div>
 
                   <p className="text-[calc(11px*var(--font-scale))]" style={{ color: 'var(--text-secondary)' }}>
-                    通知したい便をタップしてください（複数選べます）。過ぎた便は選べません。
+                    通知したい便をタップしてください（{MAX_DEPARTURES_PER_ROUTE} 件まで選べます）。過ぎた便は選べません。
                   </p>
                 </div>
               )}
@@ -285,6 +287,7 @@ export function FullTimetableSheet({
                     marked={marked}
                     selectMode={selectMode}
                     selected={selected}
+                    selectLimit={MAX_DEPARTURES_PER_ROUTE}
                     onToggle={toggle}
                     futureBg="var(--bg-card)"
                   />
@@ -297,7 +300,8 @@ export function FullTimetableSheet({
                     <button
                       type="button"
                       onClick={commit}
-                      disabled={saving}
+                      // disabled にすると、押したこのボタンからフォーカスが外れる。二重の保存は commit が止める
+                      aria-disabled={saving || undefined}
                       className="w-full rounded-[12px] py-[11px] text-[calc(13px*var(--font-scale))] font-extrabold flex items-center justify-center gap-2"
                       style={{
                         // 地の --slot-current-fg はダークテーマで明るい色になる。文字は白固定にせず、
@@ -315,7 +319,7 @@ export function FullTimetableSheet({
                         : `${selected.size} 件の通知を設定`}
                     </button>
                     {reminderError && (
-                      <p role="alert" className="text-[calc(11.5px*var(--font-scale))] mt-2 leading-relaxed" style={{ color: 'var(--status-danger-fg)' }}>
+                      <p role="alert" className="selectable text-[calc(11.5px*var(--font-scale))] mt-2 leading-relaxed" style={{ color: 'var(--status-danger-fg)' }}>
                         {reminderError}
                       </p>
                     )}

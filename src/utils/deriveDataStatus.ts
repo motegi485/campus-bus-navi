@@ -61,6 +61,20 @@ export function showsBand(status: DataStatus): status is BandStatus {
   return status === 'offline' || status === 'fetch-failed' || status === 'stale-data'
 }
 
+/**
+ * 状態の見出し。帯・カードの表示と、App の読み上げ（role="status"）が同じ文を使う。
+ * いずれも「取得できたか」ではなく「いま何が起きているか」を言う
+ */
+export const DATA_STATUS_HEADLINE: Record<Exclude<DataStatus, 'ok'>, string> = {
+  'no-data': '時刻表を取得できませんでした',
+  'refetching-stale': '日付が変わりました',
+  stale: '日付が変わりました',
+  offline: 'オフラインです',
+  'fetch-failed': '時刻表を取得できませんでした',
+  // 取得自体は成功しているので「失敗」とは言わない。古い可能性だけを伝える
+  'stale-data': '表示中の時刻表は最新ではない可能性があります',
+}
+
 export function deriveDataStatus({
   loading,
   refetching,

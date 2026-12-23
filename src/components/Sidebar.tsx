@@ -43,7 +43,8 @@ export function Sidebar({ active, onChange, hasUnread }: Props) {
               {key === 'menu' && <ListBullets size={20} weight="bold" aria-hidden="true" />}
               {key === 'menu' && hasUnread && (
                 <span
-                  aria-hidden="true"
+                  role="img"
+                  aria-label="未読のお知らせあり"
                   style={{
                     position: 'absolute', top: -2, right: -2,
                     width: 8, height: 8, borderRadius: '50%',

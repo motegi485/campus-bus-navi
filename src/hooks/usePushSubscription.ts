@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { UserMessageError, apiError, userMessage } from '../utils/apiError'
 import { isIOS, isStandalone } from '../utils/platform'
 import { clearPushMirror } from '../utils/pushMirror'
 
@@ -14,6 +15,9 @@ import { clearPushMirror } from '../utils/pushMirror'
  * 通知許可は**必ずユーザー操作を起点に**要求する（enable() を呼んだときだけ）。
  * iOS Safari のタブでは Notification / PushManager 自体が未定義のことがあるため、
  * すべての参照を typeof で守る。
+ *
+ * 購読の読み取りと解除には getRegistration() を使う。serviceWorker.ready は有効な SW が
+ * できるまで解決も失敗もしないので、待つのは有効な SW が要る subscribe() の前だけにする。
  */
 
 export type PushStatus =
@@ -21,12 +25,15 @@ export type PushStatus =
   | 'unsupported'
   /** iOS で、ホーム画面に追加せずに開いている（この状態では絶対に届かない） */
   | 'ios-needs-install'
-  /** 通知許可が拒否済み。ブラウザ設定から戻すしかない */
+  /** 通知許可が拒否済み。端末かブラウザの設定から戻すしかない */
   | 'denied'
   /** 未購読 */
   | 'idle'
   /** 購読済み */
   | 'subscribed'
+
+/** 有効な SW を待つ上限。達するのは SW の導入中か、登録に失敗しているとき */
+const SW_READY_TIMEOUT_MS = 10_000
 
 /** base64url の VAPID 公開鍵を、pushManager.subscribe が要求するバイト列に変換する */
 function publicKeyToBytes(base64Url: string): Uint8Array<ArrayBuffer> {
@@ -47,9 +54,20 @@ function detectUnavailable(): Exclude<PushStatus, 'idle' | 'subscribed'> | null 
   return null
 }
 
-async function readError(response: Response): Promise<string> {
-  const detail = await response.json().catch(() => null)
-  return (detail as { error?: string } | null)?.error ?? `HTTP ${response.status}`
+function readPermission(): NotificationPermission {
+  return typeof Notification === 'undefined' ? 'default' : Notification.permission
+}
+
+/** 有効な SW を上限つきで待つ。上限が無いと、SW の登録に失敗した端末で「処理中...」から戻らない */
+function waitForServiceWorker(): Promise<ServiceWorkerRegistration> {
+  let timer: ReturnType<typeof setTimeout>
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new UserMessageError('通知の準備ができませんでした。アプリを開き直してからもう一度お試しください')),
+      SW_READY_TIMEOUT_MS
+    )
+  })
+  return Promise.race([navigator.serviceWorker.ready, timeout]).finally(() => clearTimeout(timer))
 }
 
 export function usePushSubscription() {
@@ -57,8 +75,31 @@ export function usePushSubscription() {
   const [endpoint, setEndpoint] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  /**
+   * 最後に知った許可の値。オンの操作（enable）でも変わるので、state ではなく ref で持って
+   * そのつど揃える。揃えないと、次に戻ったときに「変わった」「変わっていない」を取り違える
+   */
+  const permissionRef = useRef(readPermission())
+  /** 購読の読み直しの回数。許可の値が変わるたびに増やして、下の effect を走らせる */
+  const [checkCount, setCheckCount] = useState(0)
+  /** enable / disable の処理中か。描画を待たずに読むため ref で持つ */
+  const busyRef = useRef(false)
 
-  // 起動時は「いま購読しているか」を読むだけ。許可の要求は一切しない
+  // 端末の設定で許可を変えて戻ってきたことを拾う。値が同じなら何も起きない
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      const current = readPermission()
+      if (document.visibilityState !== 'visible' || current === permissionRef.current) return
+      permissionRef.current = current
+      // 「通知が許可されませんでした」を、許可して戻ったあとまで残さない
+      setError(null)
+      setCheckCount(count => count + 1)
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
+  }, [])
+
+  // 起動時と許可の値が変わったときに「いま購読しているか」を読むだけ。許可の要求は一切しない
   useEffect(() => {
     const unavailable = detectUnavailable()
     if (unavailable) {
@@ -66,37 +107,42 @@ export function usePushSubscription() {
       return
     }
     let cancelled = false
-    navigator.serviceWorker.ready
-      .then(reg => reg.pushManager.getSubscription())
+    navigator.serviceWorker.getRegistration()
+      .then(registration => registration?.pushManager.getSubscription() ?? null)
       .then(existing => {
-        if (cancelled) return
+        // 処理中の端末の購読は途中の状態（サーバへの登録前・解除前）なので採らない。
+        // 結果は enable / disable が自分で反映する
+        if (cancelled || busyRef.current) return
         setEndpoint(existing?.endpoint ?? null)
         setStatus(existing ? 'subscribed' : 'idle')
       })
       .catch(() => {
-        if (!cancelled) setStatus('idle')
+        if (!cancelled && !busyRef.current) setStatus('idle')
       })
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [checkCount])
 
   /** 通知をオンにする。ユーザーがトグルを押した文脈でのみ呼ぶこと */
   const enable = useCallback(async () => {
     setError(null)
     const unavailable = detectUnavailable()
     if (unavailable) {
+      permissionRef.current = readPermission()
       setStatus(unavailable)
       return
     }
 
+    busyRef.current = true
     setBusy(true)
     try {
       // iOS は許可要求が直接のユーザー操作に続く必要がある。
       // 鍵の通信待ちで操作の有効期間を失う前に要求する。
-      const permission = await Notification.requestPermission()
-      if (permission !== 'granted') {
-        setStatus(permission === 'denied' ? 'denied' : 'idle')
+      const answer = await Notification.requestPermission()
+      permissionRef.current = answer
+      if (answer !== 'granted') {
+        setStatus(answer === 'denied' ? 'denied' : 'idle')
         setError('通知が許可されませんでした')
         return
       }
@@ -107,7 +153,7 @@ export function usePushSubscription() {
       const { publicKey } = (await keyResponse.json()) as { publicKey?: string }
       if (!publicKey) throw new Error('サーバに鍵が設定されていません')
 
-      const registration = await navigator.serviceWorker.ready
+      const registration = await waitForServiceWorker()
       const created = await registration.pushManager.subscribe({
         // Chrome は必須。push を受けたら必ず通知を出すという約束（push-sw.js が守る）
         userVisibleOnly: true,
@@ -132,14 +178,15 @@ export function usePushSubscription() {
         // getSubscription() が見つけて「通知オン」と表示し、D1 未登録を隠してしまう。
         // 作ったばかりの購読を巻き戻してから失敗させる
         await created.unsubscribe().catch(() => undefined)
-        throw new Error(await readError(response))
+        throw await apiError(response)
       }
 
       setEndpoint(created.endpoint)
       setStatus('subscribed')
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(userMessage(e, '通知をオンにできませんでした。通信の状態を確認し、しばらくしてからもう一度お試しください'))
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }, [])
@@ -147,10 +194,11 @@ export function usePushSubscription() {
   /** 通知をオフにする。設定した便のリマインドもすべて消える（一括解除） */
   const disable = useCallback(async () => {
     setError(null)
+    busyRef.current = true
     setBusy(true)
     try {
-      const registration = await navigator.serviceWorker.ready
-      const existing = await registration.pushManager.getSubscription()
+      const registration = await navigator.serviceWorker.getRegistration()
+      const existing = await registration?.pushManager.getSubscription()
       if (existing) {
         // サーバの行を先に消す。端末側の解除だけだと D1 に失効した購読が残り、
         // 配信のたびに無駄なサブリクエストを使う
@@ -162,16 +210,19 @@ export function usePushSubscription() {
         // fetch は 4xx / 5xx では reject しない。ok を見ずに端末だけ解除すると、
         // 画面は「オフ」なのに D1 に購読とリマインドが残り、README の
         // 「購読情報と便の予約をサーバーから削除します」と食い違う
-        if (!response.ok) throw new Error(await readError(response))
+        if (!response.ok) throw await apiError(response)
+        // 戻り値の false は「すでに無効」の意味（Push API の仕様）なので、成功と同じに扱う。失敗は例外で来る
         await existing.unsubscribe()
       }
-      // サーバ側を消せたので、端末に写していた予約も残さない
-      await clearPushMirror()
+      // サーバ側を消せたので、端末に写していた予約も残さない。IndexedDB の応答は待たない
+      // （順番は pushMirror の待ち行列が守るので、後の保存に追い越されない）
+      void clearPushMirror()
       setEndpoint(null)
       setStatus('idle')
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(userMessage(e, '通知をオフにできませんでした。通信を確認して、もう一度お試しください'))
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }, [])
