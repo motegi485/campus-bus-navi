@@ -50,6 +50,16 @@ var FALLBACK_TAG = 'departure-reminder'
 var ICON_URL = '/icons/icon_192x192.png'
 
 /**
+ * JSON 1 件の取得の上限（ミリ秒）。push は 1 件ずつ順に処理するので、応答の返らない取得が
+ * 1 件あると後の通知まで止まる。値は vite.config.ts の networkTimeoutSeconds（3 秒）に合わせる
+ * （SW 自身の fetch は、その NetworkFirst を通らない）。
+ *
+ * AbortSignal.timeout を使えるのは、iOS の Web Push が 16.4 以降だけで、必ず対応しているため。
+ * アプリ側（src/utils/fetchData.ts）は Web Push の無い古い Safari でも動かすので使っていない。
+ */
+var FETCH_TIMEOUT_MS = 3000
+
+/**
  * 予約と受信時刻を突き合わせる窓。
  *
  * サーバの送信窓は `[発車 − リード分, 発車)` だが、端末時計のズレと push の配送遅延で
@@ -216,11 +226,11 @@ function saveDisplayed(ledger) {
 
 /**
  * ネットワーク優先で JSON を取る。push が届いた直後は通信できていることが多いので、
- * まず最新を取りにいく。落ちたら timetable-data キャッシュへ落とす。
+ * まず最新を取りにいく。落ちるか時間切れなら timetable-data キャッシュへ落とす。
  * どちらも駄目なら null（呼び出し側が代替の通知を出す）。
  */
 function loadJson(path) {
-  return fetch(path, { cache: 'no-store' })
+  return fetch(path, { cache: 'no-store', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
     .then(function (res) {
       if (!res.ok) throw new Error(String(res.status))
       return res.json()
@@ -307,12 +317,11 @@ var FALLBACK = {
 function buildFor(reservation, timetable, nowMinutes, dateKey) {
   var route = timetable.routes[reservation.route]
   var remaining = reservation.minutes - nowMinutes
+  // 発車時刻を過ぎて届いたら、そのとおりに書く（「まもなく」と書くと、出た便を待たせてしまう）
+  var status =
+    remaining > 0 ? 'あと ' + remaining + ' 分' : remaining === 0 ? 'まもなく発車です' : '発車時刻を過ぎています'
   return {
-    // 受信が発車時刻を過ぎている場合に「あと -2 分」と書かない
-    title:
-      remaining > 0
-        ? reservation.departure + ' 発  あと ' + remaining + ' 分'
-        : reservation.departure + ' 発  まもなく発車です',
+    title: reservation.departure + ' 発  ' + status,
     body: (route.origin || '') + ' → ' + (route.destination || '') + '（' + (route.bus_stop_name || '') + '）',
     // 便ごとに分ける。同じ push が二度届いても置き換わるだけで増えず、
     // 別の便の通知を押しのけることもない
@@ -372,8 +381,9 @@ function showDepartureNotification() {
         var selected = fresh.concat(old).slice(0, MAX_NOTIFICATIONS)
         return Promise.all(selected.map(function (content) {
           var repeated = Boolean(wasDisplayed(content))
+          // badge は付けない。Android は画像の透明度だけを使うので、不透明なアイコンは塗りつぶした四角になる
           var options = {
-            body: content.body, icon: ICON_URL, badge: ICON_URL, tag: content.tag,
+            body: content.body, lang: 'ja', icon: ICON_URL, tag: content.tag,
             renotify: !repeated, data: { url: '/' },
           }
           if (repeated) options.silent = true
@@ -393,7 +403,7 @@ function showDepartureNotification() {
     .catch(function () {
       // showNotification 自体が落ちたときの最後の砦。ここで握りつぶすと
       // 「通知を出さなかった」ことになるので、素の文言でもう一度だけ試す
-      return self.registration.showNotification(FALLBACK.title, { body: FALLBACK.body, tag: FALLBACK_TAG })
+      return self.registration.showNotification(FALLBACK.title, { body: FALLBACK.body, lang: 'ja', tag: FALLBACK_TAG })
     })
 }
 

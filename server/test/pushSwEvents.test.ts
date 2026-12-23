@@ -168,6 +168,13 @@ describe('push イベントの表示履歴', () => {
     expect(sw.show).toHaveBeenCalledWith('まもなく発車です', expect.objectContaining({ tag: 'departure-reminder' }))
   })
 
+  it('通知は日本語と明示し、アイコンは付けるが badge は付けない', async () => {
+    const sw = load({ data: storage([reservation()]) })
+    await sw.push()
+    expect(sw.show.mock.calls[0][1]).toMatchObject({ lang: 'ja', icon: '/icons/icon_192x192.png' })
+    expect(sw.show.mock.calls[0][1]).not.toHaveProperty('badge')
+  })
+
   it('表示に失敗した便を表示済みにはせず、次回は初回として再試行する', async () => {
     let attempts = 0
     const sw = load({ data: storage([reservation()]), show: async () => {
@@ -175,6 +182,7 @@ describe('push イベントの表示履歴', () => {
     } })
     await sw.push()
     expect(sw.show.mock.calls[1][0]).toBe('まもなく発車です')
+    expect(sw.show.mock.calls[1][1]).toMatchObject({ lang: 'ja', tag: 'departure-reminder' })
     await sw.push()
     expect(sw.show.mock.calls[2][1]).toMatchObject({ tag: STATION_TAG, renotify: true })
   })

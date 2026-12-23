@@ -140,16 +140,18 @@ function loadPushSw(options: {
   calendarRules?: { default_rules: Record<string, string>; overrides?: Record<string, string> }
   /** 時刻表 JSON を取得できない状況（ネットワークもキャッシュも空）を作る */
   timetableMissing?: boolean
-  /** 時刻表 JSON の取得の失敗の仕方（timetableMissing より細かく作る） */
-  timetableFetch?: 'network-error' | 'http-500'
+  /** 時刻表 JSON の取得の失敗の仕方（timetableMissing より細かく作る）。hang は中断されるまで応答しない */
+  timetableFetch?: 'network-error' | 'http-500' | 'hang'
   /** timetable-data キャッシュに時刻表 JSON がある */
   timetableCached?: boolean
   /** caches.open に渡ったキャッシュ名を記録する */
   openedCaches?: string[]
+  /** AbortSignal.timeout に渡ったミリ秒を記録する */
+  timeouts?: number[]
 }): PushSwModule {
   const timetableId = options.timetableId === undefined ? TIMETABLE_ID : options.timetableId
 
-  const fetchStub = (path: string) => {
+  const fetchStub = (path: string, init?: { signal?: AbortSignal }) => {
     if (path.startsWith('/data/calendar_rules.json')) {
       const rules = options.calendarRules ?? (timetableId === null ? { default_rules: {} } : { overrides: {}, default_rules: {
         '0': timetableId, '1': timetableId, '2': timetableId, '3': timetableId,
@@ -161,7 +163,20 @@ function loadPushSw(options: {
     if (options.timetableFetch === 'http-500') {
       return Promise.resolve({ ok: false, status: 500, json: () => Promise.reject(new Error('本文を読んではいけない')) })
     }
+    if (options.timetableFetch === 'hang') {
+      return new Promise((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('timeout')))
+      })
+    }
     return Promise.resolve({ ok: true, json: () => Promise.resolve(TIMETABLE) })
+  }
+
+  // 上限の時間を実際には待たず、すぐ中断する
+  const abortSignalStub = {
+    timeout: (ms: number) => {
+      options.timeouts?.push(ms)
+      return AbortSignal.timeout(0)
+    },
   }
 
   const cachesStub = {
@@ -185,6 +200,7 @@ function loadPushSw(options: {
     'caches',
     'fetch',
     'Date',
+    'AbortSignal',
     `${SOURCE}\n;return { selectReservations: selectReservations, buildNotifications: buildNotifications };`
   )
   return factory(
@@ -192,7 +208,8 @@ function loadPushSw(options: {
     fakeIndexedDb(options.mirror),
     cachesStub,
     fetchStub,
-    fixedDateClass(options.now, options.timeZone)
+    fixedDateClass(options.now, options.timeZone),
+    abortSignalStub
   ) as PushSwModule
 }
 
@@ -348,20 +365,24 @@ describe('buildNotifications（レビューの反例）', () => {
     expect(list[0].title).toBe(FALLBACK_TITLE)
   })
 
-  it.each(['network-error', 'http-500'] as const)(
+  it.each(['network-error', 'http-500', 'hang'] as const)(
     '時刻表の取得が失敗（%s）しても、timetable-data キャッシュにあればそれで便を名指しする',
     async timetableFetch => {
       const openedCaches: string[] = []
+      const timeouts: number[] = []
       const sw = loadPushSw({
         mirror: mirror([{ route: 'station_to_campus', departure: '08:10', leadMinutes: 10 }]),
         now: '2026-08-17T08:00:00+09:00',
         timetableFetch,
         timetableCached: true,
         openedCaches,
+        timeouts,
       })
       const list = await sw.buildNotifications()
       expect(list.map(n => n.title)).toEqual(['08:10 発  あと 10 分'])
       expect(openedCaches).toEqual(['timetable-data'])
+      // カレンダーと時刻表の 2 件とも、3 秒の上限を付けて取る
+      expect(timeouts).toEqual([3000, 3000])
     },
   )
 
@@ -380,12 +401,16 @@ describe('buildNotifications（レビューの反例）', () => {
     ])
   })
 
-  it('発車時刻を過ぎて届いた push で「あと -N 分」と書かない', async () => {
+  it.each([
+    ['08:09', '08:10 発  あと 1 分'],
+    ['08:10', '08:10 発  まもなく発車です'],
+    ['08:11', '08:10 発  発車時刻を過ぎています'],
+  ])('08:10 の便を %s に受けたら「%s」と出す', async (time, title) => {
     const sw = loadPushSw({
       mirror: mirror([{ route: 'station_to_campus', departure: '08:10', leadMinutes: 10 }]),
-      now: '2026-08-17T08:12:00+09:00',
+      now: `2026-08-17T${time}:00+09:00`,
     })
     const list = await sw.buildNotifications()
-    expect(list[0].title).toBe('08:10 発  まもなく発車です')
+    expect(list.map(n => n.title)).toEqual([title])
   })
 })
