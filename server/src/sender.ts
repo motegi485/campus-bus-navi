@@ -140,7 +140,7 @@ export class ReminderSender {
     }
     // 失効は端末そのものが消えた状態。その端末のリマインドも一緒に消す。
     // 購読の id は endpoint の SHA-256 なので、主キーで消せる（endpoint の列には索引が無い）。
-    // 通知オフの 2 経路と同じ手順（deleteSubscriptionStatements）を使う
+    // 通知のオフと同じ手順（deleteSubscriptionStatements）を使う
     for (const endpoint of expiredEndpoints) {
       statements.push(...deleteSubscriptionStatements(this.env.DB, await subscriptionId(endpoint)))
     }

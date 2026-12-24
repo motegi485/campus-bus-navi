@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiRateLimiter } from '../src/apiRateLimit'
 import {
-  API_DAILY_MUTATIONS_NAME, apiRateShardName, checkApiRateLimit, decideApiRateLimit, isRateLimitFailure, normalizeClientIp,
+  API_DAILY_MUTATIONS_NAME, apiRateShardName, decideApiRateLimit, normalizeClientIp,
   rateLimitKey, readMutationUsage, type ApiRateLimitEnv, type DailyCache,
 } from '../src/apiRateLimitPolicy'
 
@@ -249,40 +249,6 @@ describe('DO を呼ぶ制限判定', () => {
     await expect(decideApiRateLimit(f.value, '192.0.2.10', true, 1 as unknown as boolean, deps())).rejects.toThrow('rate-limit-input-unavailable')
     expect(f.hit).not.toHaveBeenCalled()
   })
-
-  // middleware はこの判定で「新 Worker の失敗」と「旧 Worker（メソッド無し）」を分ける。投げる符号と一覧がずれないこと
-  it('判定が投げる失敗はすべて isRateLimitFailure が新 Worker の失敗と認める', async () => {
-    const failures: Array<(f: ReturnType<typeof fakeEnvironment>) => Promise<unknown>> = [
-      f => { f.consume.mockRejectedValue(new Error('daily overloaded')); return decideApiRateLimit(f.value, '192.0.2.10', true, true, deps()) },
-      f => { f.hit.mockResolvedValue({}); return decideApiRateLimit(f.value, '192.0.2.10', false, false, deps()) },
-      f => { f.env.API_RATE_LIMIT_PER_MINUTE = 'x'; return decideApiRateLimit(f.value, '192.0.2.10', false, false, deps()) },
-      f => { delete (f.env as Partial<typeof f.env>).API_RATE_SHARDS; return decideApiRateLimit(f.value, '192.0.2.10', false, false, deps()) },
-      f => decideApiRateLimit(f.value, 'invalid-client-value', false, false, deps()),
-    ]
-    const messages: string[] = []
-    for (const run of failures) {
-      const error = await run(fakeEnvironment()).then(() => null, (e: unknown) => e)
-      expect(error).toBeInstanceOf(Error)
-      messages.push((error as Error).message)
-      expect(isRateLimitFailure(error), (error as Error).message).toBe(true)
-    }
-    expect(new Set(messages).size).toBe(5)
-    expect(isRateLimitFailure(new Error('method not found'))).toBe(false)
-    expect(isRateLimitFailure(new Error('rate-limit-counter-failed: extra'))).toBe(false)
-    expect(isRateLimitFailure('rate-limit-counter-failed')).toBe(false)
-    expect(isRateLimitFailure(undefined)).toBe(false)
-  })
-
-  it('checkApiRateLimit（旧 Pages 互換）は allow だけを true にする', async () => {
-    const f = fakeEnvironment()
-    expect(await checkApiRateLimit(f.value, '192.0.2.10', true, deps())).toBe(true)
-    expect(f.consume).toHaveBeenCalledOnce()
-    f.hit.mockResolvedValue({ allowed: false, retryAfter: 10 })
-    expect(await checkApiRateLimit(f.value, '192.0.2.10', false, deps())).toBe(false)
-    f.hit.mockResolvedValue({ allowed: true, retryAfter: 0 })
-    f.consume.mockResolvedValue({ allowed: false, retryAfter: 100 })
-    expect(await checkApiRateLimit(f.value, '192.0.2.10', true, deps())).toBe(false)
-  })
 })
 
 describe('readMutationUsage（/api/status 用）', () => {
@@ -302,23 +268,14 @@ describe('readMutationUsage（/api/status 用）', () => {
 })
 
 describe('名前付き RPC クラス（Node 単体用の入口 stub）', () => {
-  it('checkDetailed / check / mutationUsage が環境を判定へ渡す', async () => {
+  it('checkDetailed / mutationUsage が環境を判定へ渡す', async () => {
     const f = fakeEnvironment()
     const entrypoint = new ApiRateLimiter({} as ExecutionContext, f.value)
     expect(await entrypoint.checkDetailed('192.0.2.10', true, false)).toEqual({ verdict: 'allow', retryAfter: 0 })
     expect(f.consume).not.toHaveBeenCalled()
-    expect(await entrypoint.check('192.0.2.10', true)).toBe(true)
-    expect(f.consume).toHaveBeenCalledOnce()
-    // countsTowardDaily を省略した旧形式の呼出しは変更系なら日次に数える
+    // countsTowardDaily を省略した呼出しは変更系なら日次に数える
     expect(await entrypoint.checkDetailed('192.0.2.10', true)).toEqual({ verdict: 'allow', retryAfter: 0 })
-    expect(f.consume).toHaveBeenCalledTimes(2)
+    expect(f.consume).toHaveBeenCalledOnce()
     expect(await entrypoint.mutationUsage()).toEqual({ day: '2026-11-01', used: 12, limit: 1300 })
-  })
-
-  it('check は ip / daily をどちらも false にする', async () => {
-    const f = fakeEnvironment()
-    const entrypoint = new ApiRateLimiter({} as ExecutionContext, f.value)
-    f.hit.mockResolvedValueOnce({ allowed: false, retryAfter: 5 })
-    expect(await entrypoint.check('192.0.2.10', false)).toBe(false)
   })
 })

@@ -251,6 +251,49 @@ describe('schema.sql と migrations/ の一致（実 SQLite。2026-12-13 の監�
     const filled = await migrated.prepare('SELECT id, notify_at FROM reminders ORDER BY id').all<{ id: string; notify_at: number }>()
     expect(filled.results).toEqual(existing.map(row => ({ id: row.id, notify_at: notifyAtEpochMs(TODAY, row.departure, row.lead) })))
   })
+
+  // 日付の索引を使うと、1 台の予約を見るだけで、その日の全端末の行を読む。migration で索引を作り直した
+  // 本番と同じ形では、`+date_key` と書かないとそうなる（上のテストが作った migrated を使う）
+  it('予約の取得と選び直しの削除は、どちらの形の DB でも端末ごとの索引を使う', async () => {
+    const seen: { sql: string; args: unknown[] }[] = []
+    const DB = {
+      prepare: (sql: string) => ({
+        bind: (...args: unknown[]) => {
+          seen.push({ sql, args })
+          return { first: async () => ({ known: 1 }), all: async () => ({ results: [] }) }
+        },
+      }),
+      batch: async () => [],
+    }
+    const url = 'https://app.example.test/api/reminders'
+    const context = (request: Request) => ({ request, env: { DB, ASSETS: {
+      fetch: async (input: string) => Response.json(input.includes('calendar_rules')
+        ? { default_rules: Object.fromEntries(['0', '1', '2', '3', '4', '5', '6'].map(d => [d, 'timetable_weekday'])), overrides: {} }
+        : timetable),
+    } } }) as never
+    const save = (departures: string[]) => saveReminders(context(new Request(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ endpoint: ENDPOINT, dateKey: TODAY, route: ROUTE, departures, leadMinutes: 10 }),
+    })))
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(`${TODAY}T07:00:00+09:00`))
+    try {
+      expect((await getReminders(context(new Request(`${url}?endpoint=${encodeURIComponent(ENDPOINT)}&dateKey=${TODAY}`)))).status).toBe(200)
+      expect((await save(['17:05'])).status).toBe(200)
+      expect((await save([])).status).toBe(200)
+    } finally {
+      vi.restoreAllMocks()
+    }
+    // 前日以前の掃除（date_key < ?）は、どちらの索引でも読む行が少ないので見ない
+    const queries = seen.filter(({ sql }) => /FROM reminders WHERE subscription_id = \?/.test(sql) && !/date_key < \?/.test(sql))
+    expect(queries).toHaveLength(3)
+    for (const [name, target] of [['schema.sql', db], ['migrations', migrated]] as const) {
+      for (const { sql, args } of queries) {
+        const plan = await target.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind(...args).all<{ detail: string }>()
+        expect(plan.results.map(r => r.detail).join('\n'), `${name}: ${sql}`).toContain('idx_reminders_subscription')
+      }
+    }
+  })
 })
 
 describe('Pages Functions の購読・予約の SQL（実 SQLite。2026-12-13 の監査 F112）', () => {

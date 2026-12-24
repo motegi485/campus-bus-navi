@@ -24,7 +24,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 async function readJson(assets: AssetFetcher, url: URL): Promise<unknown> {
   const response = await assets.fetch(url.toString())
   if (!response.ok) throw new Error(`${url.pathname} の取得に失敗しました (HTTP ${response.status})`)
-  // SPA フォールバックで index.html が返る場合は、ここで構文エラーとして throw される
+  // 無いファイルは 404（public/404.html）で上に掛かる。万一 HTML が 200 で返っても、ここで構文エラーになる
   return (await response.json()) as unknown
 }
 

@@ -5,7 +5,7 @@
  * 守っていること（2026-12-13 の監査 F136）:
  *   - 失効（404 / 410）した端末は、購読の主キー（id = endpoint の SHA-256）で、購読とその端末の
  *     リマインドを消す。修正前は索引の無い endpoint の列で検索し、表全体を走査していた
- *   - 削除の文は、通知オフの 2 経路と同じ deleteSubscriptionStatements を使う
+ *   - 削除の文は、通知のオフと同じ deleteSubscriptionStatements を使う
  *   - 記録に失敗したら 500 と recorded: false を返す
  *   - push サービスの 5xx では購読を残す。targets が空・JSON でない要求は 400（同 F138）
  *   - 401 / 403（rejected）の扱いは F111 で見直すので、ここでは固定しない

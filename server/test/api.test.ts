@@ -2,7 +2,6 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { onRequestPost as subscribe, onRequestDelete as removeSubscription } from '../../functions/api/subscribe'
-import { onRequestPost as unsubscribe } from '../../functions/api/unsubscribe'
 import { onRequestGet as getReminders, onRequestPost as saveReminders } from '../../functions/api/reminders'
 import { onRequestGet as getStatus } from '../../functions/api/status'
 import { onRequestGet as getVapidKey } from '../../functions/api/vapid-key'
@@ -80,7 +79,6 @@ function request(body: string, headers: Record<string, string> = {}, method = 'P
 const mutations = [
   ['subscribe', subscribe, () => ({ endpoint: ENDPOINT, p256dh: 'test-key', auth: 'test-auth' })],
   ['delete subscribe', removeSubscription, () => ({ endpoint: ENDPOINT })],
-  ['unsubscribe', unsubscribe, () => ({ endpoint: ENDPOINT })],
   ['reminders', saveReminders, () => ({
     endpoint: ENDPOINT, dateKey: toJst(Date.now()).dateKey,
     route: 'station_to_campus', departures: ['08:10'], leadMinutes: 10,
@@ -191,13 +189,10 @@ describe('本文サイズとストリームの境界', () => {
 })
 
 // 購読を消す手順は deleteSubscriptionStatements 1 か所にまとめた（2026-12-13 の監査 F136）
-describe.each([
-  ['DELETE /api/subscribe', removeSubscription],
-  ['POST /api/unsubscribe', unsubscribe],
-] as const)('%s は購読の主キーで購読とリマインドを消す', (_name, handler) => {
+describe('DELETE /api/subscribe は購読の主キーで購読とリマインドを消す', () => {
   it('2 文を 1 回の batch で実行し、どちらも endpoint の SHA-256 を bind する', async () => {
     const db = database()
-    const response = await invoke(handler, request(JSON.stringify({ endpoint: ENDPOINT })), db)
+    const response = await invoke(removeSubscription, request(JSON.stringify({ endpoint: ENDPOINT })), db)
     expect(response.status).toBe(200)
     expect(db.prepare.mock.calls.map(call => (call as unknown[])[0])).toEqual([
       'DELETE FROM reminders WHERE subscription_id = ?',
@@ -437,7 +432,7 @@ describe('GET /api/status の mutationBudget（変更系の 1 日の利用数）
   })
 
   it.each([
-    ['例外（旧 Worker のメソッド無しを含む）', async () => { throw new Error('method not found') }],
+    ['例外（RPC の失敗）', async () => { throw new Error('method not found') }],
     ['不正値', async () => ({ day: '2026-11-01', used: '5', limit: 1300 })],
     ['limit が 0', async () => ({ day: '2026-11-01', used: 0, limit: 0 })],
   ])('%s なら mutationBudget は null で全体は落とさない', async (_name, mutationUsage) => {

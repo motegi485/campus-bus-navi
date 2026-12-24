@@ -12,18 +12,18 @@ function context(options: {
   const headers = new Headers()
   if (options.ip !== null) headers.set('CF-Connecting-IP', options.ip ?? '192.0.2.10')
   if (options.forwardedIp) headers.set('X-Forwarded-For', options.forwardedIp)
-  const check = vi.fn(async (_ip: string, _isMutation: boolean): Promise<boolean> => {
+  const checkDetailed = vi.fn(async (_ip: string, _isMutation: boolean, _countsTowardDaily: boolean): Promise<unknown> => {
     if (options.binding === 'failure') throw new Error('RPC detail containing 192.0.2.10')
-    if (options.binding === 'invalid') return undefined as unknown as boolean
-    return options.binding !== 'limited'
+    if (options.binding === 'invalid') return undefined
+    return options.binding === 'limited' ? { verdict: 'ip', retryAfter: 60 } : { verdict: 'allow', retryAfter: 0 }
   })
   // next が D1 に触れる API 本体への境界になる。
   const next = vi.fn(async () => new Response('api-response', { status: 201 }))
   return {
-    check, next,
+    checkDetailed, next,
     value: {
       request: new Request('https://app.example.test/api/reminders', { method: options.method ?? 'GET', headers }),
-      env: options.binding === 'missing' ? {} : { API_RATE_LIMITER: { check } },
+      env: options.binding === 'missing' ? {} : { API_RATE_LIMITER: { checkDetailed } },
       next,
     } as unknown as Parameters<typeof onRequest>[0],
   }
@@ -36,7 +36,7 @@ describe('/api/ 共通 middleware', () => {
   ])('%s も検査し、変更判定=%s で RPC に渡す', async (method, mutation) => {
     const ctx = context({ method })
     const response = await onRequest(ctx.value)
-    expect(ctx.check).toHaveBeenCalledWith('192.0.2.10', mutation)
+    expect(ctx.checkDetailed).toHaveBeenCalledWith('192.0.2.10', mutation, mutation)
     expect(ctx.next).toHaveBeenCalledOnce()
     expect(response.status).toBe(201)
     expect(await response.text()).toBe('api-response')
@@ -45,7 +45,7 @@ describe('/api/ 共通 middleware', () => {
   it('Cloudflare の IP を正規化し、X-Forwarded-For を無視する', async () => {
     const ctx = context({ ip: '2001:0DB8:0:0:0:0:0:1', forwardedIp: '192.0.2.99' })
     await onRequest(ctx.value)
-    expect(ctx.check).toHaveBeenCalledWith('2001:db8::1', false)
+    expect(ctx.checkDetailed).toHaveBeenCalledWith('2001:db8::1', false, false)
   })
 
   it('超過時は API 本体へ進まず 429/no-store/Retry-After を返す', async () => {
@@ -72,7 +72,7 @@ describe('/api/ 共通 middleware', () => {
       const ctx = context({ ip, forwardedIp: '192.0.2.99' })
       const response = await onRequest(ctx.value)
       expect(response.status).toBe(503)
-      expect(ctx.check).not.toHaveBeenCalled()
+      expect(ctx.checkDetailed).not.toHaveBeenCalled()
       expect(ctx.next).not.toHaveBeenCalled()
     }
   )
@@ -84,36 +84,32 @@ describe('/api/ 共通 middleware', () => {
   })
 })
 
-/** 新 Worker（checkDetailed あり）につないだときの経路 */
+/** 経路と、判定（checkDetailed）の戻り値・例外を変えられる形 */
 function detailedContext(options: {
   method?: string
   path?: string
   detailed?: () => Promise<unknown>
-  check?: () => Promise<unknown>
 } = {}) {
   const headers = new Headers({ 'CF-Connecting-IP': '192.0.2.10' })
   const checkDetailed = vi.fn(async (_ip: string, _isMutation: boolean, _countsTowardDaily: boolean): Promise<unknown> =>
     options.detailed ? options.detailed() : { verdict: 'allow', retryAfter: 0 })
-  const check = vi.fn(async (_ip: string, _isMutation: boolean): Promise<unknown> =>
-    options.check ? options.check() : true)
   const next = vi.fn(async () => new Response('api-response', { status: 201 }))
   return {
-    checkDetailed, check, next,
+    checkDetailed, next,
     value: {
       request: new Request(`https://app.example.test${options.path ?? '/api/reminders'}`, { method: options.method ?? 'GET', headers }),
-      env: { API_RATE_LIMITER: { check, checkDetailed } },
+      env: { API_RATE_LIMITER: { checkDetailed } },
       next,
     } as unknown as Parameters<typeof onRequest>[0],
   }
 }
 
 describe('/api/ 共通 middleware（checkDetailed）', () => {
-  it('allow なら check を呼ばずに API 本体へ進む', async () => {
+  it('allow なら API 本体へ進む', async () => {
     const ctx = detailedContext({ method: 'POST' })
     const response = await onRequest(ctx.value)
     expect(response.status).toBe(201)
     expect(ctx.checkDetailed).toHaveBeenCalledWith('192.0.2.10', true, true)
-    expect(ctx.check).not.toHaveBeenCalled()
   })
 
   it('ip なら従来の文言で 429、Retry-After は窓の残り秒数', async () => {
@@ -146,82 +142,37 @@ describe('/api/ 共通 middleware（checkDetailed）', () => {
     ['retryAfter 欠落', { verdict: 'ip' }],
     ['undefined', undefined],
     ['真偽値', true],
-  ])('不正な戻り値（%s）は check を呼ばずに 503', async (_name, raw) => {
+  ])('不正な戻り値（%s）は 503', async (_name, raw) => {
     const ctx = detailedContext({ detailed: async () => raw })
     const response = await onRequest(ctx.value)
     expect(response.status).toBe(503)
     expect(response.headers.get('Retry-After')).toBe('60')
-    expect(ctx.check).not.toHaveBeenCalled()
     expect(ctx.next).not.toHaveBeenCalled()
   })
 
-  it('checkDetailed が例外（旧 Worker）なら check へ戻り、true なら通す', async () => {
-    const ctx = detailedContext({ detailed: async () => { throw new Error('method not found') } })
-    const response = await onRequest(ctx.value)
-    expect(response.status).toBe(201)
-    expect(ctx.check).toHaveBeenCalledWith('192.0.2.10', false)
-  })
-
-  it('check へ戻って false なら 429 / Retry-After 60', async () => {
-    const ctx = detailedContext({
-      detailed: async () => { throw new Error('method not found') },
-      check: async () => false,
-    })
-    const response = await onRequest(ctx.value)
-    expect(response.status).toBe(429)
-    expect(response.headers.get('Retry-After')).toBe('60')
-    expect(ctx.next).not.toHaveBeenCalled()
-  })
-
+  // 判定の途中（シャードへ書いた後の日次 DO の失敗など）で投げることもあるので、呼び直さずに 503 で止める
   it.each([
-    ['例外', async () => { throw new Error('DO overloaded 192.0.2.10') }],
-    ['不正値', async () => 'yes'],
-  ])('check へ戻って %s なら 503', async (_name, check) => {
-    const ctx = detailedContext({ detailed: async () => { throw new Error('x') }, check })
-    const response = await onRequest(ctx.value)
-    expect(response.status).toBe(503)
-    expect(await response.text()).not.toContain('192.0.2.10')
-    expect(ctx.next).not.toHaveBeenCalled()
-  })
-
-  // 新 Worker は判定の途中（シャードへ書いた後の日次 DO の失敗など）で投げることがある。
-  // ここで check へ戻ると同じ要求をシャードに 2 回数え、日次 DO も 2 回呼ぶので、503 で止める。
-  it.each([
-    'rate-limit-counter-failed',
-    'rate-limit-result-unavailable',
-    'rate-limit-config-unavailable',
-    'rate-limit-binding-unavailable',
-    'rate-limit-input-unavailable',
-  ])('checkDetailed が新 Worker の失敗（%s）を投げたら check へ戻らず 503', async code => {
-    const ctx = detailedContext({ method: 'POST', detailed: async () => { throw new Error(code) } })
+    ['Worker の判定の失敗', 'rate-limit-counter-failed'],
+    ['RPC 自体の失敗', 'RPC failure containing 192.0.2.10'],
+  ])('checkDetailed の例外（%s）は 503 で、呼び直さず next も呼ばない', async (_name, message) => {
+    const ctx = detailedContext({ method: 'POST', detailed: async () => { throw new Error(message) } })
     const response = await onRequest(ctx.value)
     expect(response.status).toBe(503)
     expect(response.headers.get('Retry-After')).toBe('60')
     expect(response.headers.get('Cache-Control')).toBe('no-store')
-    expect(ctx.check).not.toHaveBeenCalled()
+    expect(await response.text()).not.toContain('192.0.2.10')
+    expect(ctx.checkDetailed).toHaveBeenCalledOnce()
     expect(ctx.next).not.toHaveBeenCalled()
   })
 
   it.each([
-    ['符号を含むだけの文言', 'rate-limit-counter-failed: extra'],
-    ['前置きのある文言', 'Error: rate-limit-counter-failed'],
-  ])('完全一致しない例外（%s）は旧 Worker と同じく check へ戻る', async (_name, message) => {
-    const ctx = detailedContext({ detailed: async () => { throw new Error(message) } })
-    const response = await onRequest(ctx.value)
-    expect(response.status).toBe(201)
-    expect(ctx.check).toHaveBeenCalledOnce()
-  })
-
-  it.each([
     ['DELETE', '/api/subscribe', true, false],
-    ['POST', '/api/unsubscribe', true, false],
     ['POST', '/api/subscribe', true, true],
     ['POST', '/api/reminders', true, true],
     ['DELETE', '/api/reminders', true, true],
     ['GET', '/api/reminders', false, false],
     // 表記の揺れは日次に数える側（安全側）へ倒す
     ['DELETE', '/api/subscribe/', true, true],
-    ['POST', '/api/unsubscribe/', true, true],
   ])('%s %s は isMutation=%s / countsTowardDaily=%s', async (method, path, mutation, daily) => {
     const ctx = detailedContext({ method, path })
     await onRequest(ctx.value)

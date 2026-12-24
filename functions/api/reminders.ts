@@ -96,16 +96,18 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
     // 同じ日・同じルートのうち、今回の選択から外れた便だけを消す。
     // 選択に残る便の行は消さない（送信済みの記録 sent_at を失わないため。ファイル先頭のコメント参照）。
-    // 空配列は「その日の指定をすべて解除」なので従来どおり全部消す
+    // 空配列は「その日の指定をすべて解除」なので従来どおり全部消す。
+    // `+date_key` は日付の索引を選ばせない書き方（SQLite の単項の +）。選ばれると、その日の全端末の行を読む。
+    // どちらの索引を選ぶかは索引を作った順で変わりうるので、端末ごとの索引に固定する（下の GET も同じ）
     const removeUnselected =
       departures.length === 0
-        ? env.DB.prepare('DELETE FROM reminders WHERE subscription_id = ? AND date_key = ? AND route = ?').bind(
+        ? env.DB.prepare('DELETE FROM reminders WHERE subscription_id = ? AND +date_key = ? AND route = ?').bind(
             subId,
             dateKey,
             route
           )
         : env.DB.prepare(
-            `DELETE FROM reminders WHERE subscription_id = ? AND date_key = ? AND route = ?
+            `DELETE FROM reminders WHERE subscription_id = ? AND +date_key = ? AND route = ?
                AND departure NOT IN (${departures.map(() => '?').join(', ')})`
           ).bind(subId, dateKey, route, ...departures)
 
@@ -163,7 +165,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   try {
     const subId = await subscriptionId(endpoint)
     const result = await env.DB.prepare(
-      'SELECT route, departure, lead_minutes FROM reminders WHERE subscription_id = ? AND date_key = ?'
+      'SELECT route, departure, lead_minutes FROM reminders WHERE subscription_id = ? AND +date_key = ?'
     )
       .bind(subId, dateKey)
       .all()

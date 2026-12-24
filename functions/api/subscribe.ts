@@ -7,8 +7,7 @@
  * 便の指定そのものは /api/reminders が扱う。
  *
  * Pages と同じオリジンで動くので CORS が要らない。
- * public/_redirects の `/* /index.html 200` より Functions が優先されることは
- * デプロイ後に /api/vapid-key で確認済み。
+ * 無いパスに返る public/404.html より Functions が優先される。
  */
 
 import {
@@ -54,7 +53,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
  *
  * schema.sql は reminders に ON DELETE CASCADE を宣言しているが、外部キーの強制には頼らず、
  * 明示的に削除する（残ると配信のたびに無駄な結合が走る）。手順は deleteSubscriptionStatements に
- * まとめてあり、/api/unsubscribe と送信 DO の失効処理も同じものを使う。
+ * まとめてあり、送信 DO の失効処理も同じものを使う。
  */
 export const onRequestDelete: PagesFunction<Env> = async ({ request, env }) => {
   const payload = await readMutationJson(request)

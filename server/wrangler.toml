@@ -19,8 +19,11 @@ VAPID_PUBLIC_KEY = "BLRMuFokCo7G7eGZDlcNt_juDny8UYxxASkVOspnYxcEy0FUGrKnKWpGIBxL
 # IP ごとの上限（件/60 秒、分の境界に揃えた固定窓）。IP を共有する学内・携帯回線を考慮した暫定値
 API_RATE_LIMIT_PER_MINUTE = "300"
 API_MUTATION_RATE_LIMIT_PER_MINUTE = "30"
-# 全利用者を合わせた変更系の上限（件/UTC 日 = JST 9:00 リセット）。解除の 2 経路は数えない。
-# 最悪 1 要求約 73 行 × 1,300 ≒ 9.5 万行で、D1 の書込み枠に収まる
+# 全利用者を合わせた変更系の上限（件/UTC 日 = JST 9:00 リセット）。通知のオフ（解除）は数えない。
+# D1 の書込み枠（10 万行/UTC 日。超えると翌 9:00 まで D1 の問い合わせが失敗し、Cron の送信も止まる）に収める値。
+# ローカルの D1 の実測（2026-12-24）で、追加は 1 便 4 行（本表 + 索引 3）、削除は 1 便 1 行。最悪の 1 要求は
+# 72 行（12 便の追加 48 + 前日の 24 便の削除 24）で、72 × 1,300 = 93,600 行。残り 6,400 行が Cron の
+# 送信記録（1 通 2 行）の分。本番の統計（d1 insights、2026-12-25）でも、削除 1 便 1 行・送信記録 1 通 2 行
 API_MUTATION_DAILY_LIMIT = "1300"
 
 # 購読の保存先。Pages Functions（functions/api/）と同じデータベースを指すこと。

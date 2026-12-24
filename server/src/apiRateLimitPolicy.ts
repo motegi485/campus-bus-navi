@@ -66,28 +66,6 @@ export function rateLimitKey(normalized: string): string {
  * cloudflare:workers を import しない。DO のスタブは構造的な型で受ける。
  */
 
-/**
- * 新 Worker の判定（decideApiRateLimit と下位の parseLimit 等）が投げる失敗の符号。
- * Workers RPC は例外の message を呼出し側へ渡すので、middleware はこれで「新 Worker の判定の失敗」を
- * 「旧 Worker（checkDetailed が無い）や RPC 自体の失敗」と区別し、前者では check へ戻らない
- * （シャードへ書いた後の日次 DO の失敗で check へ戻ると、同じ要求を 2 回数えてしまう）。
- * 符号を足すときはここにも加える（apiRateLimit.test.ts で照合している）。
- */
-export const RATE_LIMIT_FAILURE_CODES: readonly string[] = [
-  'rate-limit-counter-failed',
-  'rate-limit-result-unavailable',
-  'rate-limit-config-unavailable',
-  'rate-limit-binding-unavailable',
-  'rate-limit-input-unavailable',
-]
-
-/** message が RATE_LIMIT_FAILURE_CODES のどれかに完全一致する例外か */
-export function isRateLimitFailure(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false
-  const message = (error as { message?: unknown }).message
-  return typeof message === 'string' && RATE_LIMIT_FAILURE_CODES.includes(message)
-}
-
 /** DO に渡すキーの接頭辞。変えると全キーが変わる（窓の途中の数えが失われる） */
 const COUNTER_KEY_PREFIX = 'api-rate:v1:'
 export const API_DAILY_MUTATIONS_NAME = 'api-daily-mutations:v1'
@@ -116,7 +94,7 @@ export interface ApiRateLimitEnv {
   API_RATE_LIMIT_PER_MINUTE: string
   /** IP ごとの変更系の上限（件/60 秒） */
   API_MUTATION_RATE_LIMIT_PER_MINUTE: string
-  /** 全利用者を合わせた変更系の上限（件/UTC 日）。解除の 2 経路は数えない */
+  /** 全利用者を合わせた変更系の上限（件/UTC 日）。通知のオフ（解除）は数えない */
   API_MUTATION_DAILY_LIMIT: string
 }
 
@@ -243,16 +221,6 @@ export async function decideApiRateLimit(
   // DO の時計と isolate の時計がずれていても、DO が示した秒数より長くは閉じない
   cache.closedUntil = Math.min(checkedAt + dailyResult.retryAfter * 1000, nextUtcDayStartMs(checkedAt))
   return { verdict: 'daily', retryAfter: dailyResult.retryAfter }
-}
-
-/** 旧 Pages（check だけを呼ぶ）向け。false は ip・daily のどちらの超過も含む */
-export async function checkApiRateLimit(
-  env: ApiRateLimitEnv,
-  ip: string,
-  isMutation: boolean,
-  deps: ApiRateLimitDeps = {}
-): Promise<boolean> {
-  return (await decideApiRateLimit(env, ip, isMutation, isMutation, deps)).verdict === 'allow'
 }
 
 export interface MutationUsage {

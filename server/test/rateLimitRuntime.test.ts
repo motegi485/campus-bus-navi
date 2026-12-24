@@ -40,8 +40,6 @@ async function bundleSource(sourcefile: string, contents: string): Promise<strin
 
 let workerScript = ''
 let pagesScript = ''
-let oldPagesScript = ''
-let oldWorkerScript = ''
 let throwingDoScript = ''
 let cleanupScript = ''
 
@@ -77,11 +75,11 @@ function rateWorker(name: string, bindings: Record<string, string>, throwingScri
   }
 }
 
-function pagesWorker(name: string, target: string, script = pagesScript) {
+function pagesWorker(name: string, target: string) {
   return {
     name,
     modules: true,
-    script,
+    script: pagesScript,
     compatibilityDate: COMPATIBILITY_DATE,
     serviceBindings: { API_RATE_LIMITER: { name: target, entrypoint: 'ApiRateLimiter' } },
     outboundService: noOutbound,
@@ -134,7 +132,7 @@ beforeAll(async () => {
     ...common,
     entryPoints: [fileURLToPath(new URL('../src/index.ts', import.meta.url))],
   })).outputFiles![0].text
-  // 新 middleware（functions/api/_middleware.ts）をそのまま使う呼出し側
+  // 実際の middleware（functions/api/_middleware.ts）をそのまま使う呼出し側
   pagesScript = await bundleSource('local-rate-limit-caller.ts', `
     import { onRequest } from './functions/api/_middleware.ts'
     export default {
@@ -152,27 +150,6 @@ beforeAll(async () => {
         })
       },
     }
-  `)
-  // 旧 middleware の代役: check(ip, isMutation) だけを呼ぶ
-  oldPagesScript = await bundleSource('old-pages-caller.ts', `
-    export default {
-      async fetch(request, env) {
-        const ip = new URL(request.url).searchParams.get('testIp')
-        const isMutation = !['GET', 'HEAD', 'OPTIONS'].includes(request.method)
-        const allowed = await env.API_RATE_LIMITER.check(ip, isMutation)
-        if (allowed === false) return new Response('limited', { status: 429, headers: { 'Retry-After': '60' } })
-        return allowed === true ? new Response('${PASSED}') : new Response('invalid', { status: 503 })
-      },
-    }
-  `)
-  // 旧 Worker の代役: check だけを持ち、3 回目から false
-  oldWorkerScript = await bundleSource('old-worker.ts', `
-    import { WorkerEntrypoint } from 'cloudflare:workers'
-    let count = 0
-    export class ApiRateLimiter extends WorkerEntrypoint {
-      async check(_ip, _isMutation) { count += 1; return count <= 2 }
-    }
-    export default { fetch: () => new Response('unused', { status: 404 }) }
   `)
   // DO の障害の代役。例外の文言に IP を含めても応答へ漏れないことを確かめる
   throwingDoScript = await bundleSource('throwing-do.ts', `
@@ -241,10 +218,6 @@ beforeAll(async () => {
     },
     pagesWorker('pages-badconfig', 'rate-badconfig'),
     rateWorker('rate-badconfig', vars('x')),
-    pagesWorker('pages-oldworker', 'old-rate'),
-    plainWorker('old-rate', oldWorkerScript),
-    pagesWorker('old-pages', 'rate-compat', oldPagesScript),
-    rateWorker('rate-compat', vars()),
   ])
   await runtime.ready
 }, 60_000)
@@ -341,7 +314,7 @@ describe('全利用者を合わせた変更系の 1 日の上限', () => {
     expect(rejected.every(r => r.text.includes(DAILY_MESSAGE))).toBe(true)
   }, 90_000)
 
-  it('上限 3 なら 4 件目の変更系は専用文言の 429 で、GET と解除 2 経路は通る', async () => {
+  it('上限 3 なら 4 件目の変更系は専用文言の 429 で、GET と解除は通る', async () => {
     await waitForFreshWindow(15)
     expect((await send(runtime!, 'pages-daily', '198.51.100.51', 'POST', '/api/reminders')).status).toBe(200)
     expect((await send(runtime!, 'pages-daily', '198.51.100.51', 'POST', '/api/subscribe')).status).toBe(200)
@@ -362,11 +335,10 @@ describe('全利用者を合わせた変更系の 1 日の上限', () => {
     expect((await send(runtime!, 'pages-daily', '198.51.100.54', 'POST', '/api/reminders')).text).toContain(DAILY_MESSAGE)
     // 読取りは日次の対象外
     expect((await send(runtime!, 'pages-daily', '198.51.100.53')).status).toBe(200)
-    // 解除の 2 経路は日次上限の後も通す（IP ごとの制限だけ）
+    // 解除は日次上限の後も通す（IP ごとの制限だけ）
     const unsubscribe = await send(runtime!, 'pages-daily', '198.51.100.53', 'DELETE', '/api/subscribe')
     expect(unsubscribe.status).toBe(200)
     expect(unsubscribe.text).toBe(PASSED)
-    expect((await send(runtime!, 'pages-daily', '198.51.100.53', 'POST', '/api/unsubscribe')).status).toBe(200)
   }, 90_000)
 })
 
@@ -380,7 +352,7 @@ describe('障害時はフェイルクローズ（503）', () => {
     expect(response.text).not.toContain(PASSED)
   })
 
-  // シャードに書いた後で日次 DO が投げる経路。middleware が check へ戻ると、同じ要求をシャードに 2 回数えていた
+  // シャードに書いた後で日次 DO が投げる経路。middleware が判定を呼び直すと、同じ要求をシャードに 2 回数えてしまう
   it('シャードは成功し日次 DO だけが例外なら 503 で、その要求はシャードに 1 回だけ数える', async () => {
     await waitForFreshWindow(15)
     const ip = '198.51.100.79'
@@ -409,23 +381,6 @@ describe('障害時はフェイルクローズ（503）', () => {
     expect(response.status).toBe(503)
     expect(response.text).not.toContain('198.51.100.78')
   })
-})
-
-describe('新旧の組み合わせ（Pages と Worker は別デプロイ）', () => {
-  it('新 middleware × 旧 Worker（check だけ）は check に戻って 200、false なら 429 / Retry-After 60', async () => {
-    const statuses = []
-    for (let i = 0; i < 3; i++) statuses.push(await send(runtime!, 'pages-oldworker', '198.51.100.61'))
-    expect(statuses.map(r => r.status)).toEqual([200, 200, 429])
-    expect(statuses[2].retryAfter).toBe('60')
-    expect(statuses[2].text).toContain(IP_MESSAGE)
-  })
-
-  it('旧 middleware（check だけ）× 新 Worker は DO の数えで 6 回目に false → 429', async () => {
-    await waitForFreshWindow(10)
-    const statuses: number[] = []
-    for (let i = 0; i < 6; i++) statuses.push((await send(runtime!, 'old-pages', '198.51.100.62')).status)
-    expect(statuses).toEqual([200, 200, 200, 200, 200, 429])
-  }, 90_000)
 })
 
 describe('数えの永続性（SQLite に書く）', () => {

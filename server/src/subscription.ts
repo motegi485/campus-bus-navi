@@ -166,8 +166,8 @@ interface StatementFactory<S> {
 /**
  * 購読 1 件と、その端末のリマインドを消す 2 文（db.batch に渡す）。
  *
- * 購読を消す入口はすべてこれを使う: 通知オフの 2 経路（functions/api/subscribe.ts の DELETE、
- * functions/api/unsubscribe.ts）と、送信 DO の失効処理（sender.ts）。入口ごとに書くと
+ * 購読を消す入口はすべてこれを使う: 通知のオフ（functions/api/subscribe.ts の DELETE）と、
+ * 送信 DO の失効処理（sender.ts）。入口ごとに書くと
  * 「預かった情報をすべて削除」の意味がずれる。主キー（id = subscriptionId(endpoint)）で消す。
  * schema.sql は reminders に ON DELETE CASCADE を宣言しているが、外部キーの強制には頼らない。
  */

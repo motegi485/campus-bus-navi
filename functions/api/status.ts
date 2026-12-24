@@ -28,13 +28,9 @@ interface Env {
   DB: D1Database
   /** 運用者の合言葉（Pages の secret）。値はリポジトリにも文書にも書かない */
   STATUS_TOKEN?: string
-  /**
-   * 配信 Worker の名前付き RPC。mutationUsage は新 Worker だけが持つので任意にしてある。
-   * 撤去の条件（必須にしてよい条件）は _middleware.ts の check へ戻る分岐と同じ
-   * （本番の Worker が新しい版で、古い Worker へ戻す予定が無いこと）
-   */
+  /** 配信 Worker の名前付き RPC */
   API_RATE_LIMITER?: {
-    mutationUsage?(): Promise<unknown>
+    mutationUsage(): Promise<unknown>
   }
 }
 
@@ -51,12 +47,12 @@ function parseMutationBudget(raw: unknown): MutationBudget | null {
 }
 
 /**
- * 変更系の当日の消費数を Worker から読む。失敗（旧 Worker でメソッドが無い場合を含む）・不正値は null。
+ * 変更系の当日の消費数を Worker から読む。binding が無いとき・失敗・不正値は null。
  * 状態 API 全体は落とさない。
  */
 async function readMutationBudget(env: Env): Promise<MutationBudget | null> {
   const limiter = env.API_RATE_LIMITER
-  if (typeof limiter?.mutationUsage !== 'function') return null
+  if (!limiter) return null
   try {
     // RPC スタブの this を保つため、メソッドとして呼ぶ
     return parseMutationBudget(await limiter.mutationUsage())
