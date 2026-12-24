@@ -240,6 +240,61 @@ test('保存中の保存ボタンはフォーカスを失わせず（disabled �
   assert.equal(saves, 0)
 })
 
+test('便を 1 件も選んでいない保存ボタン: 予約があれば「このルート」の解除、無ければ押しても何も起きない', () => {
+  const open = marked => {
+    const runner = createRunner(), saves = []
+    const { FullTimetableSheet } = loader(runner, componentMocks)('src/components/FullTimetableSheet.tsx')
+    const props = { ...sheetProps(), marked: new Set(marked), onSave: async (...args) => { saves.push(args); return true } }
+    findButton(runner.flush(FullTimetableSheet, props), marked.length > 0 ? '通知を変更' : '通知を設定').props.onClick()
+    const toggle = departure => { walk(runner.flush(), n => n.type === components.TimetableGrid)[0].props.onToggle(departure); return runner.flush() }
+    return { runner, saves, toggle }
+  }
+  const reserved = open(['08:10'])
+  const clear = findButton(reserved.toggle('08:10'), 'このルートの通知をすべて解除')
+  assert.equal(clear.props['aria-disabled'], undefined)
+  clear.props.onClick()
+  assert.deepEqual(reserved.saves, [[[], 10]])
+
+  const empty = open([])
+  const guide = findButton(empty.runner.flush(), '通知する便を選んでください')
+  assert.equal(!!guide.props.disabled, false, 'disabled にするとフォーカスが外れる')
+  assert.equal(guide.props['aria-disabled'], true)
+  guide.props.onClick()
+  assert.deepEqual(empty.saves, [])
+  assert.equal(findButton(empty.toggle('08:10'), '1 件の通知を設定').props['aria-disabled'], undefined)
+})
+
+test('選択中に発車した便は、選択の数・マス・保存の対象から外れる', () => {
+  const runner = createRunner(), saves = []
+  const { FullTimetableSheet } = loader(runner, componentMocks)('src/components/FullTimetableSheet.tsx')
+  const props = { ...sheetProps(), marked: new Set(['08:10', '08:20']), onSave: async (...args) => { saves.push(args); return true } }
+  findButton(runner.flush(FullTimetableSheet, props), '通知を変更').props.onClick()
+  assert.ok(findButton(runner.flush(), '2 件の通知を設定'))
+  // 08:10 ちょうど。設定済みの予約（marked）は App が同じ境目で絞って渡す
+  const tree = runner.flush(FullTimetableSheet, { ...props, nowMinutes: 490, marked: new Set(['08:20']) })
+  assert.deepEqual([...walk(tree, n => n.type === components.TimetableGrid)[0].props.selected], ['08:20'])
+  findButton(tree, '1 件の通知を設定').props.onClick()
+  assert.deepEqual(saves, [[['08:20'], 10]])
+})
+
+test('保存ボタンの入れ物は選択モードの間だけ下端に張り付き、ボタンは同じ位置・key なしのまま（押したあともフォーカスが残る）', () => {
+  const runner = createRunner()
+  const { FullTimetableSheet } = loader(runner, componentMocks)('src/components/FullTimetableSheet.tsx')
+  // 保存ボタンの入れ物は、本文スクローラの最後の子
+  const footer = tree => walk(tree, n => n.props.style?.overflowY === 'auto')[0].props.children.at(-1).props.children.at(-1)
+  const firstOf = node => node.type === 'button' ? node : [node.props.children].flat()[0]
+  const before = footer(runner.flush(FullTimetableSheet, sheetProps()))
+  assert.deepEqual(before.props.style, { padding: '0 20px 24px' })
+  firstOf(before.props.children).props.onClick()
+  const after = footer(runner.flush())
+  assert.equal(after.props.style.position, 'sticky')
+  assert.equal(after.props.style.bottom, 0)
+  for (const node of [before, after]) {
+    const button = firstOf(node.props.children)
+    assert.deepEqual([button.type, button.key], ['button', null])
+  }
+})
+
 test('便の選択: 上限に達したら未選択のマスだけを押せなくし、1 件外せばまた押せる。上限を渡さなければ止めない', () => {
   const schedule = Array.from({ length: 14 }, (_, i) => ({ departure: `${String(8 + i).padStart(2, '0')}:00`, note: '' }))
   const disabled = (count, selectLimit) => {
@@ -951,7 +1006,7 @@ test('時刻表フックの日付跨ぎ: 日付が変わった最初の描画（
 test('取得: JSON として読めない応答は読める文のエラーにし、手動更新でも素の URL のキャッシュへ書き戻さない', async t => {
   const puts = []
   let broken = false
-  // 欠けた /data/*.json に SPA のフォールバックで index.html が 200 で返った場合
+  // /data/*.json に HTML が 200 で返った場合（ふつうは 404 になる。その保険）
   const html = () => ({ ok: true, json: async () => { throw new SyntaxError("Unexpected token '<'") }, headers: { get: () => null }, clone: html })
   globals(t, {
     localStorage: storage(), navigator: { onLine: true },
@@ -1240,12 +1295,16 @@ test('タブを選ぶと文書の先頭へ戻す（前のタブのスクロー�
   }
 })
 
-test('通知の件数と印は、当日の時刻表に実在する予約だけを数える', t => {
-  for (const [marked, summary, expected] of [
-    [['08:10', '23:59'], '本日 1 件設定中 ・ 10分前', ['08:10']],
-    [['23:59'], '未設定', []],
+test('通知の件数と印は、当日の時刻表に実在する、これから出る便の予約だけを数える（発車の分は過ぎた便）', t => {
+  for (const [time, marked, summary, expected] of [
+    ['07:00', ['08:10', '23:59'], '本日 1 件設定中 ・ 10分前', ['08:10']],
+    ['07:00', ['23:59'], '未設定', []],
+    ['08:09', ['08:10', '08:20'], '本日 2 件設定中 ・ 10分前', ['08:10', '08:20']],
+    ['08:10', ['08:10', '08:20'], '本日 1 件設定中 ・ 10分前', ['08:20']],
+    ['08:10', ['08:10'], '未設定', []],
   ]) {
     const { runner, App, state } = appHarness(t)
+    state.now = dayjs(`2026-10-15T${time}`)
     state.push = { status: 'subscribed', endpoint: 'https://push.example.test/subscription' }
     state.reminders = { marked: new Set(marked), loadState: 'ok', lead: 10 }
     const tree = runner.renderOnce(App)
@@ -1283,6 +1342,26 @@ test('待機中の SW: 起動から 5 秒以内は自動で 1 回だけ適用し
     assert.deepEqual(updates, Array(applied).fill(true))
     assert.equal(walk(tree, n => n.type?.name === 'UpdateBanner').length, banners)
     assert.equal(lookups.length, 0)
+    runner.unmount()
+  }
+})
+
+test('更新バナーの「更新」: SW に制御された画面は適用に任せ、制御されていない画面は自分で読み直す（両方はしない）', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 9, 14, 22, 0, 0) })
+  for (const [controller, expected] of [[{}, ['apply']], [null, ['reload']]]) {
+    const { runner, App, state } = appHarness(t)
+    const done = []
+    state.updateServiceWorker = () => { done.push('apply') }
+    globals(t, {
+      window: { ...globalThis.window, location: { reload: () => { done.push('reload') } }, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) },
+      document: { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, documentElement: { classList: { toggle() {} }, style: { setProperty() {} } } },
+      navigator: { serviceWorker: { controller } },
+    })
+    runner.flush(App)
+    t.mock.timers.tick(5_000)
+    state.needRefresh = true
+    walk(runner.flush(), n => n.type?.name === 'UpdateBanner')[0].props.onUpdate()
+    assert.deepEqual(done, expected)
     runner.unmount()
   }
 })
@@ -1464,6 +1543,17 @@ test('_headers: CSP Report-Only の script-src のハッシュが、index.html �
   const scriptSrc = csp.split(';').map(part => part.trim()).find(part => part.startsWith('script-src ')) ?? ''
   const allowed = scriptSrc.split(/\s+/).filter(token => token.startsWith("'sha256-"))
   assert.deepEqual([...new Set(allowed)].sort(), [...new Set(inline)].sort())
+})
+
+// 404.html が無いと、Pages は無い /data/*.json にも index.html を 200 で返し、SW がそれを時刻表のキャッシュに入れうる（F036）。
+test('無いパスは 404: 404.html があり、index.html へ流す規則は無く、プリキャッシュに入れず、CSP に触れない', () => {
+  const html = readFileSync(path.join(root, 'public/404.html'), 'utf8').replace(/<!--[\s\S]*?-->/g, '')
+  assert.doesNotMatch(html, /<script|<style|\sstyle=|\son\w+=/i)
+  assert.match(html, /<a href="\/">/)
+  const redirects = path.join(root, 'public/_redirects')
+  const rules = existsSync(redirects) ? readFileSync(redirects, 'utf8').split('\n').filter(line => line.trim() && !line.trim().startsWith('#')) : []
+  assert.deepEqual(rules, [])
+  assert.match(readFileSync(path.join(root, 'vite.config.ts'), 'utf8'), /globIgnores: \[[^\]]*'404\.html'/)
 })
 
 // キャッシュ名と IndexedDB の名前・版は、ファイルをまたいで文字列だけで結ばれている。

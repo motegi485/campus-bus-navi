@@ -6,8 +6,8 @@
  *   あるときの挙動は変わらない。効くのは、キャッシュが無いとき（初回）と SW が
  *   制御していないときだけ。応答が来ないままスピナーが回り続けるのを止める。
  *   本文の読み取りが終わるまでを 1 回の取得として数える。
- * - JSON として読めない応答: 欠けた /data/*.json には、Pages の SPA のフォールバック
- *   （public/_redirects）で index.html が 200 で返りうる。Content-Type は見ずに
+ * - JSON として読めない応答: 欠けた /data/*.json は 404（public/404.html）になるが、
+ *   HTML などが 200 で返った場合に備える。Content-Type は見ずに
  *   「JSON として読めたか」で判断し、生の SyntaxError の代わりに読める文で投げる。
  *
  * 中断には AbortSignal.timeout ではなく AbortController を使う。ビルドの対象

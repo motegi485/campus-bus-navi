@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react'
 import { MapPin } from '@phosphor-icons/react'
 import type { BusStopCoords, RouteKey } from '../types/timetable'
 import { buildMapUrl } from '../utils/buildMapUrl'
@@ -5,6 +6,15 @@ import { buildEmbedMapUrl, buildEmbedStreetViewUrl, STREET_VIEW_SPOTS } from '..
 import { fs } from '../utils/fontScale'
 import { RouteToggle } from './RouteToggle'
 import { ExternalLinkIcon } from './ExternalLinkIcon'
+
+/**
+ * 地図と Street View の枠。下の 2 つの角だけ角丸を小さくする。Google の帰属表示（「利用規約」
+ * などのリンク）が下端の角まで並び、22px では右端の文字が欠けるため。帰属表示は隠せない。
+ * 欠けないのは PC の Chrome の実測で 15px まで（2026-12-25）。フォントの違いのぶん余裕を取る。
+ */
+const EMBED_FRAME_STYLE: CSSProperties = {
+  height: 326, borderRadius: '22px 22px 12px 12px', border: '1px solid var(--row-card-border)', overflow: 'hidden',
+}
 
 interface Props {
   coords: BusStopCoords
@@ -43,7 +53,7 @@ export function MapTab({ coords, stopName, destination, route, onChangeRoute }: 
         <h2 style={{ margin: '0 0 8px', padding: '0 4px', fontSize: fs(15), fontWeight: 700, color: 'var(--chip-text)' }}>
           乗り場マップ
         </h2>
-        <div style={{ height: 326, borderRadius: 22, border: '1px solid var(--row-card-border)', overflow: 'hidden' }}>
+        <div style={EMBED_FRAME_STYLE}>
           <iframe
             title={`${stopName}の地図`}
             src={buildEmbedMapUrl(coords)}
@@ -90,7 +100,7 @@ export function MapTab({ coords, stopName, destination, route, onChangeRoute }: 
         <h2 style={{ margin: '0 0 8px', padding: '0 4px', fontSize: fs(15), fontWeight: 700, color: 'var(--chip-text)' }}>
           乗り場の様子
         </h2>
-        <div style={{ height: 326, borderRadius: 22, border: '1px solid var(--row-card-border)', overflow: 'hidden' }}>
+        <div style={EMBED_FRAME_STYLE}>
           <iframe
             title={`${stopName}のストリートビュー`}
             src={buildEmbedStreetViewUrl(coords, STREET_VIEW_SPOTS[route])}

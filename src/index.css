@@ -516,6 +516,22 @@ input, textarea {
   box-shadow: inset 0 0 0 4px var(--focus-ring-alt);
 }
 
+/* 小さいボタンの押せる範囲だけを、見た目と配置を変えずに 44×44px 以上へ広げる。
+   中央から透明な面を敷く（::after へのタップはボタン自身に届く）。広がるぶん、隣の
+   操作要素との間が空いている場所にだけ付けること。上が切れる場所は --tap-shift で下へずらす。 */
+.tap-target {
+  position: relative;
+}
+.tap-target::after {
+  content: '';
+  position: absolute;
+  top: calc(50% + var(--tap-shift, 0px));
+  left: 50%;
+  width: max(100%, 44px);
+  height: max(100%, 44px);
+  transform: translate(-50%, -50%);
+}
+
 html {
   height: 100%;
   font-family: var(--font-sans);

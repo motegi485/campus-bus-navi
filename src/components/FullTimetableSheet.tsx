@@ -14,6 +14,7 @@ import { useBodyScrollLock } from '../hooks/useBodyScrollLock'
 import { useSheetDragToClose } from '../hooks/useSheetDragToClose'
 import { useIsDesktop } from '../hooks/useIsDesktop'
 import { fs } from '../utils/fontScale'
+import { parseHHmmToMinutes } from '../utils/parseTime'
 
 const DAYS_JA = ['日', '月', '火', '水', '木', '金', '土']
 
@@ -71,7 +72,13 @@ export function FullTimetableSheet({
   const [selectionKey, setSelectionKey] = useState<string | null>(null)
   // 方向・日付・便一覧・読み込み状態が変わった最初の描画から旧選択を使わせない。
   const selectMode = open && selectionKey === contextKey && reminderReady && reminderLoadState === 'ok'
-  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
+  // 選んだあとに発車した便は、数・上限・保存のどれにも入れない（マスは押せなくなるので、残すと外せない）
+  const selected = new Set(
+    schedule.map(entry => entry.departure).filter(d => picked.has(d) && (parseHHmmToMinutes(d) ?? -1) > nowMinutes)
+  )
+  // 何も選ばず、解除する予約も無い。保存するものが無いので、保存ボタンを押せなくする
+  const nothingToSave = selected.size === 0 && marked.size === 0
   // 「何分前」も便と同じく、保存するまではここの下書き。キャンセルすれば捨てられる
   const [draftLead, setDraftLead] = useState(lead)
   const rootRef = useOverlayA11y(open, { onEscape: onClose })
@@ -100,8 +107,7 @@ export function FullTimetableSheet({
   const enterSelectMode = () => {
     if (!open || saving || !reminderReady || reminderLoadState !== 'ok') return
     tapFeedback(8)
-    const available = new Set(schedule.map(entry => entry.departure))
-    setSelected(new Set([...marked].filter(departure => available.has(departure))))
+    setPicked(marked)
     setDraftLead(lead)
     setSelectionKey(contextKey)
   }
@@ -109,7 +115,7 @@ export function FullTimetableSheet({
   const toggle = (departure: string) => {
     if (!selectMode || saving) return
     tapFeedback(6)
-    setSelected(prev => {
+    setPicked(prev => {
       const next = new Set(prev)
       next.has(departure) ? next.delete(departure) : next.add(departure)
       return next
@@ -117,7 +123,7 @@ export function FullTimetableSheet({
   }
 
   const commit = async () => {
-    if (!selectMode || saving) return
+    if (!selectMode || saving || nothingToSave) return
     tapFeedback(10)
     const ok = await onSave(Array.from(selected), draftLead)
     if (ok) setSelectionKey(null)
@@ -161,7 +167,14 @@ export function FullTimetableSheet({
 
         {/* 本文スクローラ。タイトルと閉じるボタンもこの中に入れる（外に固定すると
             下に引っ張ったとき本文だけが動き、見出しだけ取り残されて見えるため）。 */}
-        <div style={{ flex: 1, overflowY: 'auto', overscrollBehavior: 'contain' }}>
+        <div
+          style={{
+            flex: 1, overflowY: 'auto', overscrollBehavior: 'contain',
+            // 選択モードでは、下端に張り付く保存ボタンの高さぶん（エラー文が出ている間はそのぶんも）。
+            // キーボードで移ったマスが下に隠れないようにする
+            scrollPaddingBottom: selectMode ? `calc(env(safe-area-inset-bottom, 0px) + ${reminderError ? 160 : 80}px)` : undefined,
+          }}
+        >
           {/* ヘッダー: タイトル + 閉じるボタン。グラバーが無い分、PCでは上の余白を足す */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: desktop ? '18px 20px 0' : '2px 20px 0' }}>
             <h2 style={{ fontSize: fs(20), fontWeight: 800, color: 'var(--text-primary)', letterSpacing: '-.4px' }}>本日の全時刻表</h2>
@@ -169,6 +182,8 @@ export function FullTimetableSheet({
               type="button"
               onClick={onClose}
               aria-label="閉じる"
+              // すぐ上でスクローラが切れるので、押せる範囲を下へずらす
+              className="tap-target [--tap-shift:4px]"
               style={{
                 width: 32, height: 32, borderRadius: '50%', flexShrink: 0,
                 background: 'var(--past-bg)', border: 'none', cursor: 'pointer',
@@ -187,11 +202,12 @@ export function FullTimetableSheet({
 
             {/* 日付ピル（種別バッジも同じピルの中に置く） */}
             <div
-              className="flex items-center gap-[9px]"
+              // 1 行に入らないときは、日付を途中で折らずに種別を次の行へ送る（ホームの日付ピルと同じ）
+              className="flex flex-wrap items-center gap-[9px]"
               style={{ background: 'var(--past-bg)', borderRadius: 14, padding: '10px 13px', marginTop: 14 }}
             >
               <CalendarBlank size={18} weight="regular" color="var(--text-muted)" aria-hidden="true" />
-              <span style={{ fontSize: fs(14.5), fontWeight: 700, color: 'var(--text-primary)' }}>
+              <span style={{ fontSize: fs(14.5), fontWeight: 700, color: 'var(--text-primary)', whiteSpace: 'nowrap' }}>
                 {now.month() + 1}/{now.date()}（{DAYS_JA[now.day()]}）
               </span>
               <DayBadge type={diagramType} />
@@ -257,7 +273,7 @@ export function FullTimetableSheet({
                           onClick={() => { if (!saving) { tapFeedback(6); setDraftLead(option) } }}
                           disabled={saving}
                           aria-pressed={active}
-                          className="flex-1 rounded-[18px] py-[5px] text-[calc(11.5px*var(--font-scale))] font-bold tabular-nums"
+                          className="tap-target flex-1 rounded-[18px] py-[5px] text-[calc(11.5px*var(--font-scale))] font-bold tabular-nums"
                           style={{
                             background: active ? 'var(--bg-card)' : 'transparent',
                             color: active ? 'var(--route-accent-fg)' : 'var(--chip-text)',
@@ -294,28 +310,40 @@ export function FullTimetableSheet({
                 </fieldset>
               </div>
 
-              <div style={{ padding: '0 20px 24px' }}>
+              {/* 選択モードの間だけ、下端に張り付ける（便の多い日は、送らないと保存ボタンが見えないため）。
+                  変えるのは入れ物の style だけ。中のボタンの前に要素を足したり key を付けたりすると、
+                  「通知を設定」と保存ボタンが同じ要素でなくなり、押したあとフォーカスが外れる */}
+              <div
+                style={selectMode ? {
+                  position: 'sticky', bottom: 0,
+                  background: 'var(--bg-page)', borderTop: '1px solid var(--row-card-border)',
+                  padding: '12px 20px calc(env(safe-area-inset-bottom, 0px) + 12px)',
+                } : { padding: '0 20px 24px' }}
+              >
                 {selectMode ? (
                   <>
                     <button
                       type="button"
                       onClick={commit}
-                      // disabled にすると、押したこのボタンからフォーカスが外れる。二重の保存は commit が止める
-                      aria-disabled={saving || undefined}
-                      className="w-full rounded-[12px] py-[11px] text-[calc(13px*var(--font-scale))] font-extrabold flex items-center justify-center gap-2"
+                      // disabled にすると、押したこのボタンからフォーカスが外れる。押しても進まないようにするのは commit
+                      aria-disabled={saving || nothingToSave || undefined}
+                      className="tap-target w-full rounded-[12px] py-[11px] text-[calc(13px*var(--font-scale))] font-extrabold flex items-center justify-center gap-2"
                       style={{
                         // 地の --slot-current-fg はダークテーマで明るい色になる。文字は白固定にせず、
                         // テーマで明暗が入れ替わる --bg-card にする（NextBusCard と同じ 2 色の組み合わせ）
                         background: 'var(--slot-current-fg)',
-                        color: 'var(--bg-card)', border: 'none', cursor: saving ? 'default' : 'pointer',
+                        color: 'var(--bg-card)', border: 'none', cursor: saving || nothingToSave ? 'default' : 'pointer',
+                        opacity: nothingToSave ? 0.6 : 1,
                       }}
                     >
                       {/* 塗りつぶしボタンの上なので、中立色ではなくボタンの文字色を継ぐ */}
                       {saving && <Spinner size={13} color="currentColor" />}
                       {saving
                         ? '保存中...'
+                        : nothingToSave
+                        ? '通知する便を選んでください'
                         : selected.size === 0
-                        ? 'この日の通知をすべて解除'
+                        ? 'このルートの通知をすべて解除'
                         : `${selected.size} 件の通知を設定`}
                     </button>
                     {reminderError && (
@@ -343,7 +371,7 @@ export function FullTimetableSheet({
                     type="button"
                     onClick={enterSelectMode}
                     disabled={saving || reminderLoadState !== 'ok'}
-                    className="w-full rounded-[12px] py-[10px] text-[calc(12px*var(--font-scale))] font-bold flex items-center justify-center gap-1.5"
+                    className="tap-target w-full rounded-[12px] py-[10px] text-[calc(12px*var(--font-scale))] font-bold flex items-center justify-center gap-1.5"
                     style={{
                       background: 'transparent',
                       color: 'var(--text-secondary)',

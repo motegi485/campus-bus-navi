@@ -1,0 +1,21 @@
+<!doctype html>
+<!--
+  無いパスに Cloudflare Pages が 404 で返すページ。このファイルが無いと、Pages は無い
+  /data/*.json や /icons/*.png にも index.html を 200 で返し、Service Worker が HTML を
+  時刻表のキャッシュに入れうる（監査の F036）。消さないこと。
+  script と style は書かない（public/_headers の CSP Report-Only に違反として出るため）。
+-->
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="robots" content="noindex" />
+    <title>ページが見つかりません | バスNAVI</title>
+  </head>
+  <body>
+    <h1>ページが見つかりません</h1>
+    <p>お探しのページはありません。時刻表はトップページから見られます。</p>
+    <p><a href="/">バスNAVI のトップへ</a></p>
+  </body>
+</html>

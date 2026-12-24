@@ -28,6 +28,14 @@ interface Props {
  */
 const GAUGE_CAP_MINUTES = 60
 
+/**
+ * 発車時刻とゲージの大きさ。文字サイズ設定に従うが、2 つが横に並んで入る幅で頭打ちにする。
+ * 幅 320px・「大」では入りきらず、時刻の最後の数字がゲージに隠れるため。標準の大きさで
+ * 並べると、時刻 約 133px + ゲージ 104px = 237px に、余白 82px（画面の端・カードの内側・間）が要る。
+ * 標準以下の文字サイズや、360px 以上の幅では fs() のまま変わらない。
+ */
+const fitRow = (px: number) => `min(${fs(px)}, calc((100vw - 82px) * ${(px / 237).toFixed(4)}))`
+
 export function NextBusCard({ remaining, next, reminded = false }: Props) {
   // remaining === 1 のとき、次発が本日の最終便
   const isLastBus = remaining === 1
@@ -96,7 +104,7 @@ export function NextBusCard({ remaining, next, reminded = false }: Props) {
         <div className="min-w-0">
           <p
             className="font-black leading-none"
-            style={{ margin: 0, fontSize: fs(52), color: 'var(--next-time-fg)', letterSpacing: '-2.6px' }}
+            style={{ margin: 0, fontSize: fitRow(52), color: 'var(--next-time-fg)', letterSpacing: '-2.6px' }}
           >
             {next.entry.departure}
           </p>
@@ -113,14 +121,14 @@ export function NextBusCard({ remaining, next, reminded = false }: Props) {
           className={animate ? 'next-gauge' : 'next-gauge next-gauge-jump'}
           style={{
             flexShrink: 0,
-            width: fs(104), height: fs(104), borderRadius: '50%',
+            width: fitRow(104), height: fitRow(104), borderRadius: '50%',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             '--gauge-deg': `${gaugeDeg}deg`,
           } as CSSProperties}
         >
           <div
             style={{
-              width: fs(80), height: fs(80), borderRadius: '50%', background: 'var(--bg-card)',
+              width: fitRow(80), height: fitRow(80), borderRadius: '50%', background: 'var(--bg-card)',
               display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
             }}
           >

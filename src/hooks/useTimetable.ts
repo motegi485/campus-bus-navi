@@ -134,7 +134,7 @@ async function fetchJSON<T>(path: string, bustCache = false): Promise<FetchResul
     init: bustCache ? { cache: 'reload' } : undefined,
     keepCopy: bustCache,
   })
-  // 書き戻すのは JSON として読めた応答だけ。SPA のフォールバックで返る index.html を
+  // 書き戻すのは JSON として読めた応答だけ。HTML などが 200 で返っても、
   // 素の URL のキャッシュへ書き込まない
   if (copy) void syncCanonical(path, url, copy)
   const raw = headers.get('date')

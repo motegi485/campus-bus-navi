@@ -15,6 +15,7 @@ import { setInert } from './hooks/useOverlayA11y'
 import { usePressable } from './hooks/usePressable'
 import { tapFeedback } from './utils/haptics'
 import { fs } from './utils/fontScale'
+import { parseHHmmToMinutes } from './utils/parseTime'
 import { findNextBus, findUpcomingBuses, findFirstBus, countRemainingBuses } from './utils/findNextBus'
 import { DATA_STATUS_HEADLINE, deriveDataStatus, hidesTimes, showsBand } from './utils/deriveDataStatus'
 import { StatusCard } from './components/StatusCard'
@@ -187,6 +188,15 @@ export default function App() {
     }
   }, [needRefresh, updateServiceWorker])
 
+  // バナーの「更新」。updateServiceWorker の読み直しは、制御する SW の切り替わりを合図にする。
+  // まだ SW に制御されていない画面（インストールの直後など）にはその合図が来ないので、自分で
+  // 読み直す（新しい SW がまだ待っていれば、次の読み込みで main.tsx が適用する）。
+  // 両方を同時には行わない（読み直しが 2 回重なるため）。
+  const handleUpdate = () => {
+    if (navigator.serviceWorker.controller) updateServiceWorker(true)
+    else window.location.reload()
+  }
+
   // アプリがフォアグラウンド復帰したタイミングで SW 更新チェックを走らせる
   // （addEventListener はマウント中のみ。アンマウント時に確実に外す）
   useEffect(() => {
@@ -206,8 +216,12 @@ export default function App() {
   const currentRoute = timetable?.routes[route]
   const schedule = currentRoute?.schedule ?? []
   const nowMinutes = now.hour() * 60 + now.minute()
-  // 件数と印は、当日の時刻表に実在する予約だけを数える（消えた便には Cron も送らない。server/src/schedule.ts の selectDue）
-  const marked = new Set(schedule.map(e => e.departure).filter(d => reminders.marked.has(d)))
+  // 「設定済み」は、当日の時刻表に実在する、これから出る便の予約だけを数える（どちらかを欠く便には
+  // Cron も送らない。server/src/schedule.ts の selectDue）。発車の境目は findNextBus と同じ。
+  // ホームの要約・ベル・全時刻表シートの件数と初期選択は、すべてこの値に従う
+  const marked = new Set(
+    schedule.map(e => e.departure).filter(d => reminders.marked.has(d) && (parseHHmmToMinutes(d) ?? -1) > nowMinutes)
+  )
   const nextBus = schedule.length > 0 ? findNextBus(schedule, now) : null
   const remainingCount = countRemainingBuses(schedule, now)
   const upcoming = nextBus ? findUpcomingBuses(schedule, nextBus.index, 3) : []
@@ -551,21 +565,26 @@ export default function App() {
                         // aria-label は本文（DayBadge のラベルを含む）を上書きするので、種別も入れる。
                         // ラベルは DayBadge が持つ文言を使い、ここに写しを作らない
                         aria-label={`${now.month() + 1}月${now.date()}日（${DAYS_JA[now.day()]}）${diagramTypeLabel(diagramType)}・週間ダイヤを開く`}
-                        className="flex items-center gap-2 rounded-[14px]"
+                        // 種別のラベルは縮まないので、狭い幅や大きい文字では 1 行に入らない。折り返さないと
+                        // 日付と「今日」が潰れ、さらに狭いと画面の右へはみ出す（週間ダイヤの日付ピルと同じ形）
+                        className="flex flex-wrap items-center gap-2 rounded-[14px]"
                         style={{ background: 'var(--bg-input)', padding: '10px 13px', border: 'none', cursor: 'pointer', font: 'inherit' }}
                       >
                         <CalendarDots size={18} weight="regular" color="var(--text-muted)" aria-hidden="true" />
-                        <span style={{ fontSize: fs(14.5), fontWeight: 700, color: 'var(--text-primary)' }}>
+                        <span style={{ fontSize: fs(14.5), fontWeight: 700, color: 'var(--text-primary)', whiteSpace: 'nowrap' }}>
                           {now.month() + 1}/{now.date()}（{DAYS_JA[now.day()]}）
                         </span>
-                        <DayBadge type={diagramType} />
                         {/* 押せることが見た目で分からなかったため、行カード（メニュー・
-                            発車前の通知）と同じ「›」を右端に置く（ユーザー指示）。 */}
-                        <CaretRight size={18} weight="bold" color="var(--text-muted)" aria-hidden="true" style={{ flexShrink: 0 }} />
+                            発車前の通知）と同じ「›」を右端に置く（ユーザー指示）。
+                            折り返すときに「›」だけが次の行へ落ちないよう、種別と 1 組にする */}
+                        <span className="flex items-center gap-2">
+                          <DayBadge type={diagramType} />
+                          <CaretRight size={18} weight="bold" color="var(--text-muted)" aria-hidden="true" style={{ flexShrink: 0 }} />
+                        </span>
                       </button>
                       {/* 文字なので --route-solid（非文字用）ではなく --route-accent-fg を使う。
                           13.5px bold は large text に当たらず 4.5:1 が要る。 */}
-                      <span className="text-[calc(13.5px*var(--font-scale))] font-bold" style={{ color: 'var(--route-accent-fg)' }}>今日</span>
+                      <span className="shrink-0 text-[calc(13.5px*var(--font-scale))] font-bold" style={{ color: 'var(--route-accent-fg)' }}>今日</span>
                     </div>
                   )}
                 </header>
@@ -735,7 +754,7 @@ export default function App() {
                 モーダルより上に見えて操作できるので、意図して inert になる背面レイヤーの外に置く。 */}
             {showUpdateBanner && (
               <UpdateBanner
-                onUpdate={() => updateServiceWorker(true)}
+                onUpdate={handleUpdate}
                 onDismiss={() => setShowUpdateBanner(false)}
               />
             )}

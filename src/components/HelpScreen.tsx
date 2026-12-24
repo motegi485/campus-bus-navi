@@ -22,7 +22,7 @@ const FAQ = [
   },
   {
     q: '設定した通知をやめたい',
-    a: '個別にやめる場合は、「本日の全時刻表」の「通知を変更」から、その便をもう一度タップして選択を外し、保存してください。すべて選択を外して保存すると、その日の通知をすべて解除できます。\n\nまとめてやめる場合は、メニューの「設定」で「発車リマインダー」をオフにしてください。設定済みの通知もすべて解除されます。',
+    a: '個別にやめる場合は、「本日の全時刻表」の「通知を変更」から、その便をもう一度タップして選択を外し、保存してください。すべて選択を外して保存すると、表示中のルート（大学発・松永発のどちらか）の通知をすべて解除できます。もう一方のルートの通知は残ります。\n\nまとめてやめる場合は、メニューの「設定」で「発車リマインダー」をオフにしてください。設定済みの通知もすべて解除されます。',
   },
   {
     q: '通知を設定したのに届かなかった',
@@ -114,7 +114,7 @@ export function HelpScreen({ open, onClose }: Props) {
       {/* ナビバー */}
       <div style={{ background: 'var(--bg-card)', padding: SUBSCREEN_NAV_PADDING, borderBottom: '.5px solid var(--border2)', flexShrink: 0, transition: 'background 0.35s' }}>
         <div className="pc-bounded" style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-          <button onClick={onClose} style={{ display: 'flex', alignItems: 'center', gap: 4, background: 'none', border: 'none', color: 'var(--ui-accent-fg)', fontSize: fs(15), fontWeight: 600, cursor: 'pointer', padding: '4px 0' }}>
+          <button onClick={onClose} className="tap-target" style={{ display: 'flex', alignItems: 'center', gap: 4, background: 'none', border: 'none', color: 'var(--ui-accent-fg)', fontSize: fs(15), fontWeight: 600, cursor: 'pointer', padding: '4px 0' }}>
             <CaretLeft size={18} weight="bold" color="var(--ui-accent-fg)" aria-hidden="true" />
             戻る
           </button>

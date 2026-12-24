@@ -20,7 +20,7 @@ interface Props {
   marked?: ReadonlySet<string>
   /** 選択モード。マスがタップ可能になり、選択中の便が塗られる */
   selectMode?: boolean
-  /** 選択モードで選ばれている便 */
+  /** 選択モードで選ばれている便。過ぎた便は除いて渡す（マスでは外せないのに、上限の枠を使ってしまうため） */
   selected?: ReadonlySet<string>
   /** 選べる便の上限。達したら未選択のマスを押せなくする。未指定なら止めない */
   selectLimit?: number

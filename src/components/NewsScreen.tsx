@@ -36,6 +36,7 @@ function BackButton({ label, onClick }: { label: string; onClick: () => void }) 
   return (
     <button
       onClick={onClick}
+      className="tap-target"
       style={{ display: 'flex', alignItems: 'center', gap: 4, background: 'none', border: 'none', color: 'var(--ui-accent-fg)', fontSize: fs(15), fontWeight: 600, cursor: 'pointer', padding: '4px 0' }}
     >
       <CaretLeft size={18} weight="bold" color="var(--ui-accent-fg)" aria-hidden="true" />

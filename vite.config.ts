@@ -29,7 +29,8 @@ export default defineConfig({
         // （ビルド時スナップショットが固定表示され、サーバ側のダイヤ更新が
         //   更新ボタンを押すまで反映されない）。除外することで通常起動も NetworkFirst を通り、
         // 常に最新ダイヤを取得しつつ、取得済み分をオフライン用フォールバックとして保持できる。
-        globIgnores: ['data/**/*.json'],
+        // 404.html も除く。Pages が無いパスに返すためのページで、アプリからは開かない。
+        globIgnores: ['data/**/*.json', '404.html'],
         runtimeCaching: [
           {
             // 時刻表・カレンダー・お知らせ JSON: NetworkFirst（ネットワーク優先）。

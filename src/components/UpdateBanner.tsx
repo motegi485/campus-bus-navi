@@ -10,7 +10,7 @@ interface UpdateBannerProps {
 /**
  * 新しいService Workerが検知されたときに画面下部に表示するバナー
  * registerType: 'prompt' との組み合わせで使用する
- * 「更新」タップ時に updateServiceWorker(true) を呼び出しアプリを再起動
+ * 「更新」タップ時は onUpdate で新しい版に切り替えて開き直す（App.tsx の handleUpdate）
  * 「あとで」タップ時は onDismiss でバナーを閉じる（セッション中は再表示しない）
  */
 export function UpdateBanner({ onUpdate, onDismiss }: UpdateBannerProps) {

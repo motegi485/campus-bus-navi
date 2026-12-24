@@ -81,6 +81,7 @@ export function RouteSwitch({ route, onChange }: Props) {
               type="button"
               onClick={() => handle(opt.key)}
               aria-pressed={active}
+              className="tap-target"
               style={{
                 position: 'relative',
                 flex: 1,
