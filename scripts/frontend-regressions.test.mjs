@@ -418,6 +418,39 @@ test('週間ダイヤ本文の取得中は運休と表示しない', () => {
   assert.equal(walk(tree, n => n.type === components.Spinner).length, 1)
 })
 
+test('週間ダイヤのルート切替は日別の時刻表にあり、一覧へ戻らずに切り替わる', t => {
+  globals(t, { document: { activeElement: null } })
+  const runner = createRunner()
+  const load = loader(runner, componentMocks, { 'src/components/WeeklyScreen.tsx': '\nexports.WeekRow = WeekRow; exports.DayDetailView = DayDetailView' })
+  const { WeeklyScreen, WeekRow, DayDetailView } = load('src/components/WeeklyScreen.tsx')
+  const day = { date: dayjs('2026-10-16'), dateKey: '2026-10-16', timetableId: 'timetable_weekday', diagramType: 'weekday', status: 'ok', timetable }
+  const props = {
+    open: true, onClose() {}, days: [day], loading: false, error: null, onReload: async () => {},
+    route: 'campus_to_station', onChangeRoute: next => { props.route = next }, now: dayjs('2026-10-15T07:00'), isOnline: true,
+  }
+  const switches = tree => walk(tree, n => n.type === components.RouteSwitch)
+
+  // 一覧には切替が無く、本数がどちらのルートのものかを文字で示す
+  let tree = runner.flush(WeeklyScreen, props)
+  assert.equal(switches(tree).length, 0)
+  assert.match(text(tree), /大学発の本数/)
+
+  walk(tree, n => n.type === WeekRow)[0].props.onSelect()
+  tree = runner.flush()
+  // 日別ビューは自分の hook を持つので、別の runner で描く
+  const detailRunner = createRunner()
+  const { DayDetailView: Detail } = loader(detailRunner, componentMocks, { 'src/components/WeeklyScreen.tsx': '\nexports.DayDetailView = DayDetailView' })('src/components/WeeklyScreen.tsx')
+  const renderDetail = () => detailRunner.flush(Detail, walk(tree, n => n.type === DayDetailView)[0].props)
+  const times = view => walk(view, n => n.type === components.TimetableGrid)[0].props.schedule.map(e => e.departure)
+
+  const before = renderDetail()
+  assert.deepEqual(times(before), ['08:10', '08:20'])
+  switches(before)[0].props.onChange('station_to_campus')
+  tree = runner.flush()
+  assert.deepEqual(times(renderDetail()), ['08:35'])
+  assert.match(text(tree), /松永発の本数/)
+})
+
 function reminderHarness(t) {
   const runner = createRunner(), calls = [], mirrors = []
   globals(t, { localStorage: storage(), fetch: (url, options) => {

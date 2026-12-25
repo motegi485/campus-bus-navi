@@ -14,7 +14,7 @@ const OPTIONS: { key: RouteKey; label: string }[] = [
 ]
 
 /**
- * ページ面（--bg-page）に置く小型のルート切替スイッチ。
+ * 週間ダイヤの日別ビューのナビバー（--bg-card）に置く小型のルート切替スイッチ。
  *
  * ホームなどの RouteToggle とは別のコンポーネント。RouteToggle は --pill-track-bg の
  * トラックに共有ノブ（gap 4・padding 5）を置く形で、こちらは溝と落ち影で「動かせる部品」に

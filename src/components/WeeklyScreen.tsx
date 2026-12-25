@@ -150,24 +150,28 @@ function WeekRow({
         </div>
       </div>
 
-      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 5 }}>
-        <DayBadge type={day.diagramType} />
-        {/* 背景は var(--route-accent-fg) にしない: ダークではこのトークンが明るい
-            ミント/藤色に変わり、白文字が読めなくなるため。白文字の上に敷く塗りは
-            TimetableGrid の選択セルと同じ考え方で、テーマで反転しないトークン
-            （--route-badge-fill）を使う。ルートでは切り替わる。
-            実測: 白文字に対し 大学発 #047857 5.55:1 / 松永発 #4338ca 7.90:1。 */}
-        {isToday && (
-          <span style={{ fontSize: fs(10), fontWeight: 700, padding: '2px 7px', borderRadius: 20, background: 'var(--route-badge-fill)', color: '#fff' }}>
-            今日
-          </span>
-        )}
+      {/* 種別のラベルは縮まないので、狭い幅や大きい文字では右の本数と 1 行に入らない。
+          重ねずに、入らないときだけ本数を次の行へ送る（ホームの日付ピルと同じ考え方）。
+          「›」は次の行へ落とさないよう、この折り返しの外に置く */}
+      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '5px 4px' }}>
+        <div style={{ flex: '1 0 auto', display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 5 }}>
+          <DayBadge type={day.diagramType} />
+          {/* 背景は var(--route-accent-fg) にしない: ダークではこのトークンが明るい
+              ミント/藤色に変わり、白文字が読めなくなるため。白文字の上に敷く塗りは
+              TimetableGrid の選択セルと同じ考え方で、テーマで反転しないトークン
+              （--route-badge-fill）を使う。ルートでは切り替わる。
+              実測: 白文字に対し 大学発 #047857 5.55:1 / 松永発 #4338ca 7.90:1。 */}
+          {isToday && (
+            <span style={{ fontSize: fs(10), fontWeight: 700, padding: '2px 7px', borderRadius: 20, background: 'var(--route-badge-fill)', color: '#fff' }}>
+              今日
+            </span>
+          )}
+        </div>
+        <div style={{ flexShrink: 0, marginLeft: 'auto', display: 'flex' }}>{right}</div>
       </div>
 
-      <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 7 }}>
-        {right}
-        <CaretRight size={18} weight="bold" color="var(--text-muted)" aria-hidden="true" style={{ flexShrink: 0 }} />
-      </div>
+      {/* 行の gap（11px）より本数に寄せて、間を 7px にする */}
+      <CaretRight size={18} weight="bold" color="var(--text-muted)" aria-hidden="true" style={{ flexShrink: 0, marginLeft: -4 }} />
     </button>
   )
 }
@@ -202,11 +206,13 @@ function DayStats({ first, last, count }: { first: string; last: string; count: 
 /**
  * 日別ビュー。お知らせの NewsDetail と同じ入れ子パネル。
  *
- * ルート切替はここには置かない。ルートは週一覧のヘッダーで切り替え、この画面はそれに追従する。
+ * ルート切替はここのナビバーに置く（週一覧には置かない）。時刻表を見ながら、一覧へ戻らずに
+ * 切り替えられるようにするため。ナビバーは固定なので、下までスクロールしていても押せる。
  */
 function DayDetailView({
   day,
   route,
+  onChangeRoute,
   nowMinutes,
   isOnline,
   reloading,
@@ -215,6 +221,7 @@ function DayDetailView({
 }: {
   day: WeekDay
   route: RouteKey
+  onChangeRoute: (route: RouteKey) => void
   /** 当日なら 0 時からの分。当日以外は null（過去便のグレーアウトを効かせない） */
   nowMinutes: number | null
   isOnline: boolean
@@ -319,8 +326,9 @@ function DayDetailView({
        効かないため、ここにも touchAction を付けて NavBar 起点の貫通スクロールを防ぐ */
     <div style={{ position: 'absolute', inset: 0, background: 'var(--bg-page)', display: 'flex', flexDirection: 'column', overflow: 'hidden', zIndex: 10, transition: 'background 0.35s', touchAction: 'pinch-zoom' }}>
       <div ref={backRef} style={{ background: 'var(--bg-card)', padding: SUBSCREEN_NAV_PADDING, borderBottom: '.5px solid var(--border2)', flexShrink: 0, transition: 'background 0.35s' }}>
-        <div className="pc-bounded" style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+        <div className="pc-bounded" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14 }}>
           <BackButton label="戻る" onClick={onBack} />
+          <RouteSwitch route={route} onChange={onChangeRoute} />
         </div>
       </div>
 
@@ -465,7 +473,12 @@ export function WeeklyScreen({
             <span style={{ fontSize: fs(11), fontWeight: 700, letterSpacing: '1.2px', textTransform: 'uppercase', color: 'var(--text-muted)' }}>
               今日から7日間
             </span>
-            <RouteSwitch route={route} onChange={onChangeRoute} />
+            {/* 本数はルートで違う（授業日は大学発 30・松永発 32 など）ので、どちらの数かを添える */}
+            {days.length > 0 && (
+              <span style={{ fontSize: fs(11), fontWeight: 700, color: 'var(--chip-text)', whiteSpace: 'nowrap' }}>
+                {route === 'campus_to_station' ? '大学発' : '松永発'}の本数
+              </span>
+            )}
           </div>
 
           {loading && days.length === 0 && (
@@ -519,6 +532,7 @@ export function WeeklyScreen({
           key={selected.dateKey}
           day={selected}
           route={route}
+          onChangeRoute={onChangeRoute}
           nowMinutes={selected.dateKey === todayKey ? nowMinutes : null}
           isOnline={isOnline}
           reloading={reloading}
