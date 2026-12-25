@@ -62,7 +62,7 @@ $env:SKIP_OCR = '1'
 npx tsx src/index.ts
 ```
 
-`DRY_RUN` を外すと、実データや state を変更し得る。
+`DRY_RUN=1`・`SKIP_OCR=1` でも、`npx tsx src/index.ts` は大学サイトなどへ実際に接続する。外部接続として、実行前に承認を得る。`DRY_RUN` を外すと、実データや state を変更し得る。
 
 通知配信（`server/`）も依存を分離している。扱うときは `project_knowledge/modules/backend-push.md` を読んでから、`server/` で次を実行する（`wrangler` のコマンドはリポジトリ直下で実行しない）。
 
